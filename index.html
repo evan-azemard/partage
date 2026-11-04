@@ -46,7 +46,7 @@ button:active { filter: brightness(0.95); }
 <script>
 "use strict";
 const BOITE_DEFAUT = "https://ntfy.sh";
-const ADRESSE = /^https:\/\/[a-z0-9-]+\.trycloudflare\.com$/;
+const ADRESSE = /^https:\/\/[a-z0-9]+(?:-[a-z0-9]+)+\.trycloudflare\.com$/;
 const REESSAI_MS = 20000;
 const $ = (id) => document.getElementById(id);
 let minuterie = null;
