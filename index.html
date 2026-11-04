@@ -1,0 +1,136 @@
+<!doctype html>
+<!--
+  LA PAGE RELAIS DU LIEN PERMANENT (songe-partage, 04/11/2026).
+  Publiée telle quelle sur la page publique nommée dans relais.py (RELAIS).
+  Le lien est RELAIS#<jeton>.<clé publique> : rien après # ne quitte le
+  navigateur. La page lit la dernière adresse signée du PC qui partage sur la
+  boîte aux lettres (sujet = haché du jeton), vérifie la signature Ed25519,
+  n'accepte qu'une adresse https://<mots>.trycloudflare.com, puis y renvoie.
+  Même calcul du sujet et de la charge que songepartage/relais.py.
+-->
+<html lang="fr"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<meta name="referrer" content="no-referrer">
+<title>Fichiers partagés</title>
+<style>
+:root { --fond: #f4f5f8; --carte: #ffffff; --encre: #16181d; --doux: #5b6170; --accent: #3d5afe; --sur-accent: #ffffff; --bord: #dfe2ea; }
+@media (prefers-color-scheme: dark) {
+  :root { --fond: #0d0e11; --carte: #17191e; --encre: #eef0f5; --doux: #9aa0ae; --accent: #6b82ff; --sur-accent: #ffffff; --bord: #2a2d35; }
+}
+* { box-sizing: border-box; }
+body { margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center;
+       background: var(--fond); color: var(--encre); padding: 16px;
+       font: 16px/1.5 system-ui, sans-serif; }
+main { background: var(--carte); border: 1px solid var(--bord); border-radius: 22px; padding: 32px 28px;
+       max-width: 440px; width: 100%; text-align: center; }
+h1 { font-size: 21px; margin: 0 0 8px; }
+p { margin: 0 0 18px; color: var(--doux); }
+.anneau { width: 34px; height: 34px; margin: 0 auto 18px; border-radius: 50%;
+          border: 3px solid var(--bord); border-top-color: var(--accent); animation: tour 0.9s linear infinite; }
+@keyframes tour { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .anneau { animation-duration: 3s; } }
+button { font: inherit; font-weight: 600; border: 0; border-radius: 999px; padding: 10px 22px;
+         background: var(--accent); color: var(--sur-accent); cursor: pointer; }
+button:hover { filter: brightness(1.08); }
+button:active { filter: brightness(0.95); }
+[hidden] { display: none !important; }
+</style></head>
+<body><main>
+  <div class="anneau" id="anneau"></div>
+  <h1 id="titre">Ouverture des fichiers partagés…</h1>
+  <p id="texte">Un instant, on retrouve l'ordinateur qui les partage.</p>
+  <button id="reessayer" hidden>Réessayer</button>
+</main>
+<script>
+"use strict";
+const BOITE_DEFAUT = "https://ntfy.sh";
+const ADRESSE = /^https:\/\/[a-z0-9-]+\.trycloudflare\.com$/;
+const REESSAI_MS = 20000;
+const $ = (id) => document.getElementById(id);
+let minuterie = null;
+
+function dit(titre, texte, attente, bouton) {
+  $("titre").textContent = titre;
+  $("texte").textContent = texte;
+  $("anneau").hidden = !attente;
+  $("reessayer").hidden = !bouton;
+}
+
+function octets(b64) {
+  const s = atob(b64.replace(/-/g, "+").replace(/_/g, "/") + "===".slice((b64.length + 3) % 4));
+  return Uint8Array.from(s, (c) => c.charCodeAt(0));
+}
+
+async function sujet(jeton) {
+  const h = await crypto.subtle.digest("SHA-256", new TextEncoder().encode("songe-partage:" + jeton));
+  return "dream-" + Array.from(new Uint8Array(h).slice(0, 16), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+function boite() {
+  // Une autre boîte n'est acceptée qu'en essai local, jamais sur la page publique.
+  const q = new URLSearchParams(location.search).get("boite");
+  const local = location.protocol === "file:" || ["localhost", "127.0.0.1"].includes(location.hostname);
+  return (local && q) ? q.replace(/\/$/, "") : BOITE_DEFAUT;
+}
+
+async function derniere(jeton, cle) {
+  const r = await fetch(boite() + "/" + (await sujet(jeton)) + "/json?poll=1&since=all", { cache: "no-store" });
+  if (!r.ok) throw new Error("boite " + r.status);
+  let meilleure = null;
+  for (const ligne of (await r.text()).split("\n")) {
+    if (!ligne.trim()) continue;
+    let ev;
+    try { ev = JSON.parse(ligne); } catch (_e) { continue; }
+    if (ev.event !== "message" || typeof ev.message !== "string") continue;
+    const [c, s] = ev.message.split(".");
+    if (!c || !s) continue;
+    let charge, bon;
+    try {
+      charge = octets(c);
+      bon = await crypto.subtle.verify({ name: "Ed25519" }, cle, octets(s), charge);
+    } catch (_e) { continue; }
+    if (!bon) continue;
+    let m;
+    try { m = JSON.parse(new TextDecoder().decode(charge)); } catch (_e) { continue; }
+    if (typeof m.a !== "string" || !ADRESSE.test(m.a) || !Number.isFinite(m.t)) continue;
+    if (!meilleure || m.t > meilleure.t) meilleure = m;
+  }
+  return meilleure;
+}
+
+async function ouvre() {
+  clearTimeout(minuterie);
+  const morceaux = location.hash.slice(1).split(".");
+  const jeton = morceaux[0] || "", pub = morceaux[1] || "";
+  if (!/^[A-Za-z0-9_-]{20,64}$/.test(jeton) || !/^[A-Za-z0-9_-]{43}$/.test(pub)) {
+    dit("Ce lien est incomplet", "Recopiez le lien en entier, sans oublier la fin après le #.", false, false);
+    return;
+  }
+  dit("Ouverture des fichiers partagés…", "Un instant, on retrouve l'ordinateur qui les partage.", true, false);
+  let cle;
+  try {
+    cle = await crypto.subtle.importKey("raw", octets(pub), { name: "Ed25519" }, false, ["verify"]);
+  } catch (_e) {
+    dit("Navigateur trop ancien", "Ce navigateur ne sait pas vérifier ce lien. Ouvrez-le dans un navigateur à jour.", false, false);
+    return;
+  }
+  try {
+    const m = await derniere(jeton, cle);
+    if (m) { location.replace(m.a + "/p/" + jeton); return; }
+    dit("L'ordinateur qui partage est éteint ou hors ligne",
+        "Ce lien reste le même : il remarchera dès que l'ordinateur sera rallumé et connecté. Nouvel essai automatique.",
+        false, true);
+  } catch (_e) {
+    dit("Connexion impossible pour l'instant",
+        "Vérifiez votre connexion à Internet. Nouvel essai automatique.", false, true);
+  }
+  minuterie = setTimeout(ouvre, REESSAI_MS);
+}
+
+$("reessayer").addEventListener("click", ouvre);
+window.addEventListener("hashchange", ouvre);
+ouvre();
+</script>
+</body></html>
