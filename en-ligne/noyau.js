@@ -1,0 +1,124 @@
+// LE NOYAU DE LA PAGE « EN LIGNE » (songe-nuage, 05/12/2026) : lire le lien,
+// refaire la clé, ouvrir l'index, déchiffrer un fichier EN FLUX.
+// POURQUOI : le receveur déchiffre dans son navigateur ; la clé vit après le `#`
+// du lien et n'est jamais envoyée. Même format que `songenuage/chiffre.py`
+// (prouvé par `banc-nuage --page`, qui déchiffre sous node des fichiers
+// chiffrés par Python). Module sans dépendance : page, service worker et banc.
+// OFFRE : lien, cle, cleElement, ouvreIndex, dechiffreur, raison, lisible.
+
+const sub = globalThis.crypto.subtle;
+const txt = new TextEncoder();
+export const ITERATIONS = 600000;
+const ENTETE = [0x53, 0x4e, 0x55, 0x31];          // "SNU1"
+
+function deb64(t) {
+  const b = atob(t.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - t.length % 4) % 4));
+  return Uint8Array.from(b, (c) => c.charCodeAt(0));
+}
+
+// "#<index>.<racine>[.c<n>]" → {index, racine, chiffres} ou null (lien abîmé).
+export function lien(fragment) {
+  const m = /^#?([A-Za-z0-9_-]{10,200})\.([A-Za-z0-9_-]{43})(?:\.c(\d{1,2}))?$/.exec(fragment || "");
+  if (!m) return null;
+  const racine = deb64(m[2]);
+  if (racine.length !== 32) return null;
+  return { index: m[1], racine, chiffres: m[3] ? Number(m[3]) : 0 };
+}
+
+async function hkdf(ikm, info) {
+  const base = await sub.importKey("raw", ikm, "HKDF", false, ["deriveBits"]);
+  const bits = await sub.deriveBits({ name: "HKDF", hash: "SHA-256", salt: new Uint8Array(32),
+    info: txt.encode(info) }, base, 256);
+  return new Uint8Array(bits);
+}
+
+export async function cle(racine, code, iterations = ITERATIONS) {
+  let ikm = racine;
+  if (code) {
+    const p = await sub.importKey("raw", txt.encode(code), "PBKDF2", false, ["deriveBits"]);
+    const d = new Uint8Array(await sub.deriveBits({ name: "PBKDF2", hash: "SHA-256", salt: racine,
+      iterations }, p, 256));
+    ikm = new Uint8Array(64);
+    ikm.set(racine);
+    ikm.set(d, 32);
+  }
+  return hkdf(ikm, "songe-nuage/cle");
+}
+
+async function aes(octets) {
+  return sub.importKey("raw", octets, "AES-GCM", false, ["decrypt"]);
+}
+
+export async function cleElement(k, n) {
+  return aes(await hkdf(k, "songe-nuage/element/" + n));
+}
+
+// L'index chiffré → l'objet ; lève une erreur si la clé (le code) est fausse.
+export async function ouvreIndex(k, octets) {
+  const o = new Uint8Array(octets);
+  const c = await aes(await hkdf(k, "songe-nuage/index"));
+  const clair = await sub.decrypt({ name: "AES-GCM", iv: o.slice(0, 12),
+    additionalData: txt.encode("songe-nuage/index") }, c, o.slice(12));
+  return JSON.parse(new TextDecoder().decode(clair));
+}
+
+function nonce(i) {
+  const n = new Uint8Array(12);
+  new DataView(n.buffer).setBigUint64(4, BigInt(i));
+  return n;
+}
+
+// Flux d'octets chiffrés → flux du clair. Un bloc n'est déchiffré qu'une fois
+// le suivant commencé (le DERNIER porte "f") : un fichier tronqué échoue.
+export function dechiffreur(cleAes) {
+  let tampon = new Uint8Array(0), m = 0, i = 0;
+  const colle = (a, b) => { const c = new Uint8Array(a.length + b.length); c.set(a); c.set(b, a.length); return c; };
+  const bloc = async (octets, dernier) => new Uint8Array(await sub.decrypt({ name: "AES-GCM",
+    iv: nonce(i++), additionalData: txt.encode(dernier ? "f" : "m") }, cleAes, octets));
+  return new TransformStream({
+    async transform(morceau, sortie) {
+      tampon = colle(tampon, new Uint8Array(morceau));
+      if (!m) {
+        if (tampon.length < 8) return;
+        if (ENTETE.some((v, j) => tampon[j] !== v)) throw new Error("entete");
+        m = new DataView(tampon.buffer, tampon.byteOffset).getUint32(4) + 16;
+        tampon = tampon.slice(8);
+      }
+      while (tampon.length > m) {
+        sortie.enqueue(await bloc(tampon.slice(0, m), false));
+        tampon = tampon.slice(m);
+      }
+    },
+    async flush(sortie) {
+      if (!m || !tampon.length) throw new Error("tronque");
+      sortie.enqueue(await bloc(tampon, true));
+    },
+  });
+}
+
+// Réponse de l'espace en ligne → raison lisible (le receveur ne voit jamais
+// le nom du service, seulement ce qui se passe et quoi faire).
+export function raison(statut, corps) {
+  const c = String(corps || "");
+  if (statut === 403 && /downloadQuotaExceeded|rateLimitExceeded|userRateLimitExceeded/.test(c))
+    return "bloque";
+  if (statut === 404) return "introuvable";
+  if (statut === 429 || statut >= 500) return "bloque";
+  return "reseau";
+}
+
+export const PHRASES = {
+  bloque: "Ce partage a été très téléchargé et son espace le freine un moment. Réessayez plus tard.",
+  introuvable: "Ce partage n'existe plus : il a pris fin ou a été retiré.",
+  reseau: "La connexion a été coupée. Réessayez.",
+  code: "Ce code ne correspond pas.",
+  lien: "Ce lien est incomplet : recopiez-le en entier.",
+  expire: "Ce partage a pris fin.",
+};
+
+export function lisible(o) {
+  const u = ["o", "Ko", "Mo", "Go", "To"];          // comme `depot.lisible`
+  let i = 0;
+  while (o >= 1000 && i < u.length - 1) { o /= 1000; i++; }
+  return (i ? o.toFixed(1).replace(".", ",") : String(Math.floor(o))) + " " + u[i];
+}
