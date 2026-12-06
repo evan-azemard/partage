@@ -4,13 +4,16 @@
 // tout dans le navigateur du receveur, sans compte et sans nom de service.
 // Échéance : refusée ici même si l'espace n'a pas encore été purgé.
 // Visites et téléchargements : un coup frappé sur la boîte, lu par le PC.
-// CONSOMME : noyau.js, vue.js, zip.js, sw.js (service worker), le JSON
+// n°535 : un lien basculé suit son aiguillage (aiguille.js) : renvoi vers le PC,
+// ou lien du PC lu dans la boîte durable du poste (`#b.<jeton>.<clé>`).
+// CONSOMME : noyau.js, vue.js, zip.js, aiguille.js, sw.js (service worker), le JSON
 // `#reglages` (adresse de l'espace, clé de page, boîte) et les fonctions
 // classiques `son`, `dosOk`, `armePave`, `intro` (anime.js, tirées de la page servie).
 
 import * as N from "./noyau.js";
 import * as V from "./vue.js";
 import { zipPossible } from "./zip.js";
+import * as A from "./aiguille.js";
 
 const R = JSON.parse(document.getElementById("reglages").textContent);
 const main = document.querySelector("main");
@@ -46,12 +49,33 @@ async function litIndex(id) {
   return new Uint8Array(await r.arrayBuffer());
 }
 
+let attente = 0;
+const versRelais = (l) => location.replace(R.relais + "#" + l);
+
+async function parBoite(m) {
+  pose(`<div class="charge" role="status">Ouverture du partage…</div>`);
+  let r;
+  try { r = await A.parBoite(m[1], m[2], R.relais, (id) => fetch(url(id), { credentials: "omit", cache: "no-store" })); }
+  catch (e) { return pose(V.message(typeof e === "string" ? e : "reseau")); }
+  if (r && r.f) return location.replace("#" + r.f);
+  pose(V.message("eteint"));
+  clearTimeout(attente);
+  attente = setTimeout(() => versRelais(m[1] + "." + m[2]), 20000);
+}
+
 async function debut() {
+  clearTimeout(attente);
+  const b = /^#b\.([A-Za-z0-9_-]{20,64})\.([A-Za-z0-9_-]{43})$/.exec(location.hash);
+  if (b) return parBoite(b);
   const l = N.lien(location.hash);
   if (!l) return pose(V.message("lien"));
   pose(`<div class="charge" role="status">Ouverture du partage…</div>`);
   let octets;
   try { octets = await litIndex(l.index); } catch (r) { return pose(V.message(r)); }
+  if (A.estRenvoi(octets)) {
+    try { return versRelais(await A.ouvreRenvoi(l.racine, octets)); }
+    catch { return pose(V.message("lien")); }
+  }
   if (!l.chiffres) return ouvre(l, await N.cle(l.racine), octets);
   let non = false;
   try { non = !!sessionStorage.getItem("dos-non"); sessionStorage.removeItem("dos-non"); } catch { /* */ }

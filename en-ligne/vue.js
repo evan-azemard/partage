@@ -92,7 +92,7 @@ export function pave(n, refuse) {
 export function message(cle) {
   const [titre, texte] = G.textes[cle] || (PHRASES[cle] ? ["Partage indisponible", PHRASES[cle]]
     : G.textes.introuvable);
-  const encore = cle === "bloque" || cle === "reseau";
+  const encore = cle === "bloque" || cle === "reseau" || cle === "eteint";
   return `<h1>${esc(titre)}</h1><p>${esc(texte)}</p>` +
     (encore ? `<button type="button" class="principal reessayer">Réessayer</button>` : "");
 }

@@ -115,6 +115,7 @@ const PHRASES = {
   code: "Ce code ne correspond pas.",
   lien: "Ce lien est incomplet : recopiez-le en entier.",
   expire: "Ce partage a pris fin.",
+  eteint: "L'ordinateur qui partage est éteint ou hors ligne : ce lien remarchera dès qu'il sera rallumé. Nouvel essai automatique.",
 };
 
 function lisible(o) {

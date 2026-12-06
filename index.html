@@ -7,6 +7,11 @@
   boîte aux lettres (sujet = haché du jeton), vérifie la signature Ed25519,
   n'accepte qu'une adresse https://<mots>.trycloudflare.com, puis y renvoie.
   Même calcul du sujet et de la charge que songepartage/relais.py.
+  n°535 : un enregistrement signé {"v": …} dit « ce lien vit EN LIGNE » (fragment
+  chiffré par une clé tirée du jeton) : la page renvoie vers la page en ligne.
+  Rien dans la boîte (PC éteint depuis plus de 12 h) mais une inscription
+  boites/<h>.json pour la clé de ce lien : la page en ligne lit la boîte durable
+  du poste (#b.<jeton>.<clé>). Le plus récent des enregistrements gagne.
 -->
 <html lang="fr"><head>
 <meta charset="utf-8">
@@ -68,11 +73,56 @@ async function sujet(jeton) {
   return "dream-" + Array.from(new Uint8Array(h).slice(0, 16), (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
+function local() {
+  return location.protocol === "file:" || ["localhost", "127.0.0.1"].includes(location.hostname);
+}
+
+function enLigne() {
+  // La page en ligne vit à côté (en-ligne/) ; une autre n'est acceptée qu'en essai local.
+  const q = new URLSearchParams(location.search).get("en_ligne");
+  return (local() && q) ? q : new URL("en-ligne/", location.href.split("#")[0].split("?")[0]).href;
+}
+
+async function hex(texte) {
+  const h = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(texte));
+  return Array.from(new Uint8Array(h).slice(0, 16), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+async function vers(jeton, v) {
+  // n°535 : le fragment du lien en ligne, chiffré par sha256("songe-partage:vers:" + jeton).
+  const brut = octets(v);
+  const k = await crypto.subtle.importKey("raw",
+    await crypto.subtle.digest("SHA-256", new TextEncoder().encode("songe-partage:vers:" + jeton)),
+    { name: "AES-GCM" }, false, ["decrypt"]);
+  const clair = await crypto.subtle.decrypt({ name: "AES-GCM", iv: brut.slice(0, 12) }, k, brut.slice(12));
+  const f = new TextDecoder().decode(clair);
+  if (!/^[A-Za-z0-9_-]{10,200}\.[A-Za-z0-9_-]{43}(\.c\d{1,2})?$/.test(f)) throw new Error("vers");
+  return f;
+}
+
+async function inscrit(pub) {
+  // n°535 : ce poste a-t-il une boîte durable en ligne ? (fichier statique à côté)
+  try {
+    const r = await fetch(new URL("boites/" + (await hex("songe-nuage:boite:" + pub)) + ".json",
+      location.href.split("#")[0].split("?")[0]).href, { cache: "no-store" });
+    return r.ok;
+  } catch (_e) { return false; }
+}
+
 function boite() {
   // Une autre boîte n'est acceptée qu'en essai local, jamais sur la page publique.
   const q = new URLSearchParams(location.search).get("boite");
-  const local = location.protocol === "file:" || ["localhost", "127.0.0.1"].includes(location.hostname);
-  return (local && q) ? q.replace(/\/$/, "") : BOITE_DEFAUT;
+  return (local() && q) ? q.replace(/\/$/, "") : BOITE_DEFAUT;
+}
+
+let frappe = "";
+function frappeUneFois(jeton) {
+  // n°515 : un coup sur la boîte, une seule fois par ouverture de la page. Si le
+  // PC dormait, c'est ce coup que le PC lira au réveil. Aucun contenu, rien du jeton.
+  if (frappe === jeton) return;
+  frappe = jeton;
+  sujet(jeton).then((s) => fetch(boite() + "/" + s + "-toc", {
+    method: "POST", body: "toc", keepalive: true, cache: "no-store" })).catch(() => {});
 }
 
 async function derniere(jeton, cle) {
@@ -94,7 +144,10 @@ async function derniere(jeton, cle) {
     if (!bon) continue;
     let m;
     try { m = JSON.parse(new TextDecoder().decode(charge)); } catch (_e) { continue; }
-    if (typeof m.a !== "string" || !ADRESSE.test(m.a) || !Number.isFinite(m.t)) continue;
+    if (!Number.isFinite(m.t)) continue;
+    if (typeof m.v === "string") {
+      try { m.f = await vers(jeton, m.v); } catch (_e) { continue; }
+    } else if (typeof m.a !== "string" || !ADRESSE.test(m.a)) continue;
     if (!meilleure || m.t > meilleure.t) meilleure = m;
   }
   return meilleure;
@@ -116,9 +169,12 @@ async function ouvre() {
     dit("Navigateur trop ancien", "Ce navigateur ne sait pas vérifier ce lien. Ouvrez-le dans un navigateur à jour.", false, false);
     return;
   }
+  frappeUneFois(jeton);
   try {
     const m = await derniere(jeton, cle);
+    if (m && m.f) { location.replace(enLigne() + "#" + m.f); return; }
     if (m) { location.replace(m.a + "/p/" + jeton); return; }
+    if (await inscrit(pub)) { location.replace(enLigne() + "#b." + jeton + "." + pub); return; }
     dit("L'ordinateur qui partage est éteint ou hors ligne",
         "Ce lien reste le même : il remarchera dès que l'ordinateur sera rallumé et connecté. Nouvel essai automatique.",
         false, true);
