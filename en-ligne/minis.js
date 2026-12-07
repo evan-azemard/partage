@@ -4,7 +4,8 @@
 // servie par le PC. Le dépôt (`songenuage/minis.py`) a scellé toutes les
 // miniatures en UN paquet sous `HKDF(K, "songe-nuage/minis")` ; son identifiant
 // vit dans l'index (`mp`) : rien ne se lit sans le bon code.
-// Un partage déposé avant n°548 n'a pas de paquet : les tuiles du type restent.
+// Un partage déposé avant n°548 n'a pas de paquet : le navigateur fait les
+// miniatures des images et des textes (minis_ici.js, n°575).
 // OFFRE : charge(partage, url) -> Map(n -> adresse data:), pose(racine, images).
 // CONSOMME : ouvreJson (noyau.js), image (vue.js).
 

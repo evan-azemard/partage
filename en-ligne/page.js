@@ -9,7 +9,10 @@
 // n°548 : le code ne passe QUE par `garde.js` (verrou + garde-fou, voir son
 // en-tête) ; miniatures (minis.js), visionneuse (voir.js), téléchargement d'un
 // geste avec sa progression (charge.js).
-// CONSOMME : noyau.js, vue.js, garde.js, minis.js, voir.js, charge.js,
+// n°575 : le genre d'aperçu vient de l'extension (genres.js, VERROU : un ancien
+// partage se regarde, un genre forgé ne compte pas) ; une ligne regardable sans
+// miniature reçoit celle faite par le navigateur (minis_ici.js, GARDE-FOU).
+// CONSOMME : noyau.js, vue.js, garde.js, minis.js, minis_ici.js, genres.js, voir.js, charge.js,
 // aiguille.js, sw.js (service worker), le JSON `#reglages` (adresse de
 // l'espace, clé de page, boîte) et les fonctions classiques `son`, `dosOk`,
 // `armePave(rendu)`, `intro` (anime.js, tirées de la page servie).
@@ -21,6 +24,8 @@ import * as M from "./minis.js";
 import { voir, sortVoir } from "./voir.js";
 import { telecharge } from "./charge.js";
 import * as A from "./aiguille.js";
+import { normalise } from "./genres.js";
+import { complete } from "./minis_ici.js";
 
 const R = JSON.parse(document.getElementById("reglages").textContent);
 const main = document.querySelector("main");
@@ -28,6 +33,7 @@ const corps = main.querySelector(".corps");
 let partage = null;                 // {k, index, l} : montré seulement avec sa preuve (garde.js)
 let dossier = "";
 let minis = new Map();
+let paquetLu = false;               // le paquet du dépôt connu : le navigateur fait le reste
 const ATTENTE_MINIS = 4000;
 
 const url = (id) => `${R.api}/drive/v3/files/${encodeURIComponent(id)}?alt=media&key=${R.cle}`;
@@ -123,21 +129,27 @@ async function ouvre(l, { k, index }) {
   const pre = index.nom + "/";
   if (index.elements.length && index.elements.every((el) => el.p.startsWith(pre)))
     index.elements.forEach((el) => { el.p = el.p.slice(pre.length); });
+  normalise(index.elements);                                              // VERROU n°575
   partage = { l, k, index };
   frappe("v");
   dossier = "";
   // Les miniatures avant la liste (rien ne saute) ; trop lentes : elles suivent.
-  const attendues = M.charge(partage, url);
+  paquetLu = false;
+  const attendues = M.charge(partage, url).then((m) => { paquetLu = true; return m; });
   minis = await Promise.race([attendues, new Promise((ok) => setTimeout(() => ok(null), ATTENTE_MINIS))])
     || new Map();
   montre();
   intro();
-  if (!minis.size) attendues.then((m) => {
+  if (!paquetLu) attendues.then((m) => {
     if (!G.prouve(partage)) return;
-    minis = m;
+    m.forEach((src, n) => minis.set(n, src));
     M.pose(corps, m, partage.index.elements);
+    ici();
   });
 }
+
+// GARDE-FOU n°575 : ce que le paquet n'a pas apporté, le navigateur le fait.
+const ici = () => { if (paquetLu && G.prouve(partage)) complete(corps, partage, url, minis, G.prouve); };
 
 function contenu(chemin) {
   const avant = chemin ? chemin + "/" : "";
@@ -185,6 +197,7 @@ function montre() {
     const el = partage.index.elements.find((x) => String(x.n) === a.dataset.v);
     if (el) voir(ctx(), el);
   }));
+  ici();
   corps.querySelectorAll("button[data-n], button[data-d]").forEach((b) => b.addEventListener("click", () => {
     const els = b.dataset.n !== undefined ? partage.index.elements.filter((el) => String(el.n) === b.dataset.n)
       : sous(b.dataset.d);
