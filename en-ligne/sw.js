@@ -5,7 +5,7 @@
 // du lien et n'est jamais envoyée. Même format que `songenuage/chiffre.py`
 // (prouvé par `banc-nuage --page`, qui déchiffre sous node des fichiers
 // chiffrés par Python). Module sans dépendance : page, service worker et banc.
-// OFFRE : lien, cle, cleElement, ouvreIndex, dechiffreur, raison, lisible.
+// OFFRE : lien, cle, cleElement, ouvreJson, ouvreIndex, dechiffreur, raison, lisible.
 
 const sub = globalThis.crypto.subtle;
 const txt = new TextEncoder();
@@ -54,14 +54,17 @@ async function cleElement(k, n) {
   return aes(await hkdf(k, "songe-nuage/element/" + n));
 }
 
-// L'index chiffré → l'objet ; lève une erreur si la clé (le code) est fausse.
-async function ouvreIndex(k, octets) {
-  const o = new Uint8Array(octets);
-  const c = await aes(await hkdf(k, "songe-nuage/index"));
+// Un objet scellé (`chiffre.ferme_json`) → l'objet ; lève si la clé (le code)
+// est fausse. `quoi` : "index", ou "minis" (paquet des miniatures, n°548).
+async function ouvreJson(k, quoi, octets) {
+  const o = new Uint8Array(octets), info = "songe-nuage/" + quoi;
+  const c = await aes(await hkdf(k, info));
   const clair = await sub.decrypt({ name: "AES-GCM", iv: o.slice(0, 12),
-    additionalData: txt.encode("songe-nuage/index") }, c, o.slice(12));
+    additionalData: txt.encode(info) }, c, o.slice(12));
   return JSON.parse(new TextDecoder().decode(clair));
 }
+
+const ouvreIndex = (k, octets) => ouvreJson(k, "index", octets);
 
 function nonce(i) {
   const n = new Uint8Array(12);
@@ -128,9 +131,10 @@ function lisible(o) {
 // sans compression (les octets rendus sont ceux des fichiers), taille connue
 // d'avance (le navigateur montre une vraie progression).
 // POURQUOI ICI : aucun serveur n'assemble l'archive, le service worker la
-// construit pendant qu'il déchiffre. Au-delà de 4 Go ou 65 000 fichiers le ZIP
-// simple ne suffit plus : `zipPossible` le dit et la page télécharge un par un.
-// OFFRE : zipPossible, zipTaille, zipFlux.
+// construit pendant qu'il déchiffre. n°548 (Evan : « plusieurs fichiers en un
+// seul envoi ») : au-delà de 4 Go ou 65 535 fichiers l'archive passe en ZIP64,
+// jamais plus un téléchargement par fichier.
+// OFFRE : zip64, zipTaille, zipFlux.
 
 const LIMITE = 0xffffffff;
 const TABLE = (() => {
@@ -158,14 +162,22 @@ function dos(secondes) {
 
 const nomOctets = (nom) => new TextEncoder().encode(nom);
 
-function zipTaille(entrees) {
-  // VERROU : une taille illisible ne dégrade jamais l'archive en silence.
-  if (!entrees.every((e) => Number.isSafeInteger(e.taille) && e.taille >= 0)) throw new Error("taille");
+function simple(entrees) {
   return entrees.reduce((s, e) => s + 30 + 16 + 46 + 2 * nomOctets(e.nom).length + e.taille, 22);
 }
 
-function zipPossible(entrees) {
-  return entrees.length < 65535 && zipTaille(entrees) < LIMITE;
+// ZIP64 seulement quand il le faut (les vieux lecteurs lisent le ZIP simple) ;
+// `force` : le banc prouve l'archive ZIP64 sans écrire 4 Go.
+function zip64(entrees, force = false) {
+  return force || entrees.length >= 0xffff || simple(entrees) >= LIMITE;
+}
+
+function zipTaille(entrees, force = false) {
+  // VERROU : une taille illisible ne dégrade jamais l'archive en silence.
+  if (!entrees.every((e) => Number.isSafeInteger(e.taille) && e.taille >= 0)) throw new Error("taille");
+  if (!zip64(entrees, force)) return simple(entrees);
+  return entrees.reduce((s, e) => s + 30 + 20 + 24 + 46 + 28 + 2 * nomOctets(e.nom).length + e.taille,
+    56 + 20 + 22);
 }
 
 function entete(sig, champs) {
@@ -176,6 +188,7 @@ function entete(sig, champs) {
   for (const [n, x] of champs.slice(1)) {
     if (x instanceof Uint8Array) b.set(x, p);
     else if (n === 2) v.setUint16(p, x, true);
+    else if (n === 8) v.setBigUint64(p, BigInt(x), true);
     else v.setUint32(p, x, true);
     p += n;
   }
@@ -184,24 +197,31 @@ function entete(sig, champs) {
 
 // entrees : [{nom, taille, date, flux: () => Promise<ReadableStream>}] ;
 // chaque flux doit rendre exactement `taille` octets (sinon l'archive échoue).
-function zipFlux(entrees) {
+function zipFlux(entrees, force = false) {
+  const z = zip64(entrees, force), PLEIN = 0xffffffff, version = z ? 45 : 20;
   const central = [];
   let i = 0, pos = 0;
   return new ReadableStream({
     async pull(sortie) {
       if (i === entrees.length) {
-        const debut = pos;
+        const debut = pos, nb = central.length;
         let taille = 0;
         for (const c of central) { sortie.enqueue(c); taille += c.length; }
-        sortie.enqueue(entete(0x06054b50, [[4], [2, 0], [2, 0], [2, central.length],
-          [2, central.length], [4, taille], [4, debut], [2, 0]]));
+        if (z) {
+          sortie.enqueue(entete(0x06064b50, [[4], [8, 44], [2, 45], [2, 45], [4, 0], [4, 0],
+            [8, nb], [8, nb], [8, taille], [8, debut]]));
+          sortie.enqueue(entete(0x07064b50, [[4], [4, 0], [8, debut + taille], [4, 1]]));
+        }
+        sortie.enqueue(entete(0x06054b50, [[4], [2, 0], [2, 0], [2, z ? 0xffff : nb],
+          [2, z ? 0xffff : nb], [4, z ? PLEIN : taille], [4, z ? PLEIN : debut], [2, 0]]));
         sortie.close();
         i++;
         return;
       }
       const e = entrees[i++], nom = nomOctets(e.nom), [heure, jour] = dos(e.date);
-      const local = entete(0x04034b50, [[4], [2, 20], [2, 0x0808], [2, 0], [2, heure], [2, jour],
-        [4, 0], [4, e.taille], [4, e.taille], [2, nom.length], [2, 0], [nom.length, nom]]);
+      const local = entete(0x04034b50, [[4], [2, version], [2, 0x0808], [2, 0], [2, heure], [2, jour],
+        [4, 0], [4, z ? PLEIN : e.taille], [4, z ? PLEIN : e.taille], [2, nom.length], [2, z ? 20 : 0],
+        [nom.length, nom], ...(z ? [[2, 1], [2, 16], [8, e.taille], [8, e.taille]] : [])]);
       const ici = pos;
       sortie.enqueue(local);
       pos += local.length;
@@ -216,11 +236,13 @@ function zipFlux(entrees) {
       }
       if (n !== e.taille) throw new Error("taille");
       pos += n;
-      sortie.enqueue(entete(0x08074b50, [[4], [4, c], [4, n], [4, n]]));
-      pos += 16;
-      central.push(entete(0x02014b50, [[4], [2, 20], [2, 20], [2, 0x0808], [2, 0], [2, heure],
-        [2, jour], [4, c], [4, n], [4, n], [2, nom.length], [2, 0], [2, 0], [2, 0], [2, 0],
-        [4, 0], [4, ici], [nom.length, nom]]));
+      const fin = entete(0x08074b50, z ? [[4], [4, c], [8, n], [8, n]] : [[4], [4, c], [4, n], [4, n]]);
+      sortie.enqueue(fin);
+      pos += fin.length;
+      central.push(entete(0x02014b50, [[4], [2, version], [2, version], [2, 0x0808], [2, 0], [2, heure],
+        [2, jour], [4, c], [4, z ? PLEIN : n], [4, z ? PLEIN : n], [2, nom.length], [2, z ? 28 : 0],
+        [2, 0], [2, 0], [2, 0], [4, 0], [4, z ? PLEIN : ici], [nom.length, nom],
+        ...(z ? [[2, 1], [2, 24], [8, n], [8, n], [8, ici]] : [])]));
     },
   });
 }
@@ -232,28 +254,54 @@ function zipFlux(entrees) {
 // gardé dans `page.js` pour les navigateurs qui le refusent).
 // Assemblé par `outils/page_en_ligne.py` : noyau.js + zip.js + ce fichier, en
 // un seul script classique (un service worker module n'est pas partout).
+// n°548 : `dl/<id>` peut être ouvert AVANT que la demande arrive (le clic part
+// dans le geste du receveur : aucune confirmation du navigateur), il l'attend ;
+// `voir/<id>` sert la visionneuse EN LIGNE (type de la liste fermée, réutilisable
+// 10 min pour les lecteurs audio et vidéo) ; « avance » dit aussi le total ;
+// « purge » (garde-fou de garde.js) oublie toute demande.
 // CONSOMME : dechiffreur, raison (noyau.js), zipFlux, zipTaille (zip.js).
 
 const ATTENTE = new Map();
+const ATTENDUS = new Map();          // n°548 : un lien `dl/` cliqué AVANT que sa demande arrive
+const VOIR_S = 600000, PRET_S = 120000, DELAI_DEMANDE = 15000;
+// Ce qu'une visionneuse reçoit EN LIGNE : liste fermée (jamais HTML ni SVG,
+// rien d'exécutable sur l'origine de la page), le reste part en téléchargement.
+const VUS = /^(image\/(png|jpeg|gif|webp|avif|bmp)|application\/pdf|audio\/[a-z0-9.+-]+|video\/[a-z0-9.+-]+|text\/plain; charset=utf-8)$/;
 
 self.addEventListener("install", () => self.skipWaiting());
 self.addEventListener("activate", (e) => e.waitUntil(self.clients.claim()));
 
 self.addEventListener("message", (e) => {
   const d = e.data;
+  if (d && d.type === "purge") { ATTENTE.clear(); return; }      // garde-fou de la page (garde.js)
   if (!d || d.type !== "prepare" || !/^[a-z0-9]{24}$/.test(d.id)) return;
-  ATTENTE.set(d.id, Object.assign({}, d, { client: e.source && e.source.id }));
-  setTimeout(() => ATTENTE.delete(d.id), 120000);
+  const entree = Object.assign({}, d, { client: e.source && e.source.id });
+  ATTENTE.set(d.id, entree);
+  setTimeout(() => ATTENTE.delete(d.id), d.voir ? VOIR_S : PRET_S);
+  const attend = ATTENDUS.get(d.id);
+  if (attend) { ATTENDUS.delete(d.id); attend(entree); }
   if (e.ports && e.ports[0]) e.ports[0].postMessage("pret");
 });
 
+// La demande d'un identifiant : tout de suite, ou dès qu'elle arrive (15 s au plus).
+function demande(id) {
+  const d = ATTENTE.get(id);
+  if (d) return Promise.resolve(d);
+  return new Promise((ok) => {
+    ATTENDUS.set(id, ok);
+    setTimeout(() => { if (ATTENDUS.get(id) === ok) { ATTENDUS.delete(id); ok(null); } }, DELAI_DEMANDE);
+  });
+}
+
 self.addEventListener("fetch", (e) => {
   const u = new URL(e.request.url);
-  const m = /\/dl\/([a-z0-9]{24})$/.exec(u.pathname);
+  const m = /\/(dl|voir)\/([a-z0-9]{24})$/.exec(u.pathname);
   if (u.origin !== self.location.origin || !m) return;
-  const d = ATTENTE.get(m[1]);
-  ATTENTE.delete(m[1]);
-  e.respondWith(d ? sert(d) : new Response(null, { status: 204 }));
+  e.respondWith(demande(m[2]).then((d) => {
+    if (!d) return new Response(null, { status: 204 });
+    if (m[1] === "dl") { ATTENTE.delete(m[2]); return sert(d, false); }
+    return d.voir ? sert(d, true) : new Response(null, { status: 204 });
+  }));
 });
 
 async function dit(d, message) {
@@ -270,16 +318,16 @@ async function clair(el) {
   return r.body.pipeThrough(dechiffreur(el.cle));
 }
 
-function compte(d, flux) {
+function compte(d, flux, total) {
   let n = 0, dernier = 0;
   return flux.pipeThrough(new TransformStream({
     transform(b, s) {
       n += b.length;
       s.enqueue(b);
       const t = Date.now();
-      if (t - dernier > 250) { dernier = t; dit(d, { type: "avance", octets: n }); }
+      if (t - dernier > 250) { dernier = t; dit(d, { type: "avance", octets: n, total }); }
     },
-    flush() { dit(d, { type: "fini", octets: n }); },
+    flush() { dit(d, { type: "fini", octets: n, total }); },
   }));
 }
 
@@ -290,7 +338,7 @@ function nomEntete(nom) {
     encodeURIComponent(nom).slice(0, 600);
 }
 
-async function sert(d) {
+async function sert(d, voir) {
   let flux, taille;
   try {
     if (d.zip) {
@@ -307,11 +355,13 @@ async function sert(d) {
     dit(d, { type: "erreur", raison: (err && err.raison) || "reseau" });
     return new Response(null, { status: 204 });
   }
-  return new Response(compte(d, surveille(d, flux)), { headers: {
-    "Content-Type": "application/octet-stream",
-    "Content-Disposition": nomEntete(d.nom),
+  const vu = voir && !d.zip && VUS.test(d.mime || "");
+  return new Response(compte(d, surveille(d, flux), taille), { headers: {
+    "Content-Type": vu ? d.mime : "application/octet-stream",
+    "Content-Disposition": vu ? "inline" : nomEntete(d.nom),
     "Content-Length": String(taille),
     "Cache-Control": "no-store",
+    "X-Content-Type-Options": "nosniff",
   } });
 }
 

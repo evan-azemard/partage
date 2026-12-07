@@ -4,7 +4,7 @@
 // du lien et n'est jamais envoyée. Même format que `songenuage/chiffre.py`
 // (prouvé par `banc-nuage --page`, qui déchiffre sous node des fichiers
 // chiffrés par Python). Module sans dépendance : page, service worker et banc.
-// OFFRE : lien, cle, cleElement, ouvreIndex, dechiffreur, raison, lisible.
+// OFFRE : lien, cle, cleElement, ouvreJson, ouvreIndex, dechiffreur, raison, lisible.
 
 const sub = globalThis.crypto.subtle;
 const txt = new TextEncoder();
@@ -53,14 +53,17 @@ export async function cleElement(k, n) {
   return aes(await hkdf(k, "songe-nuage/element/" + n));
 }
 
-// L'index chiffré → l'objet ; lève une erreur si la clé (le code) est fausse.
-export async function ouvreIndex(k, octets) {
-  const o = new Uint8Array(octets);
-  const c = await aes(await hkdf(k, "songe-nuage/index"));
+// Un objet scellé (`chiffre.ferme_json`) → l'objet ; lève si la clé (le code)
+// est fausse. `quoi` : "index", ou "minis" (paquet des miniatures, n°548).
+export async function ouvreJson(k, quoi, octets) {
+  const o = new Uint8Array(octets), info = "songe-nuage/" + quoi;
+  const c = await aes(await hkdf(k, info));
   const clair = await sub.decrypt({ name: "AES-GCM", iv: o.slice(0, 12),
-    additionalData: txt.encode("songe-nuage/index") }, c, o.slice(12));
+    additionalData: txt.encode(info) }, c, o.slice(12));
   return JSON.parse(new TextDecoder().decode(clair));
 }
+
+export const ouvreIndex = (k, octets) => ouvreJson(k, "index", octets);
 
 function nonce(i) {
   const n = new Uint8Array(12);

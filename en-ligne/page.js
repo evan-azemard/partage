@@ -6,24 +6,34 @@
 // Visites et téléchargements : un coup frappé sur la boîte, lu par le PC.
 // n°535 : un lien basculé suit son aiguillage (aiguille.js) : renvoi vers le PC,
 // ou lien du PC lu dans la boîte durable du poste (`#b.<jeton>.<clé>`).
-// CONSOMME : noyau.js, vue.js, zip.js, aiguille.js, sw.js (service worker), le JSON
-// `#reglages` (adresse de l'espace, clé de page, boîte) et les fonctions
-// classiques `son`, `dosOk`, `armePave`, `intro` (anime.js, tirées de la page servie).
+// n°548 : le code ne passe QUE par `garde.js` (verrou + garde-fou, voir son
+// en-tête) ; miniatures (minis.js), visionneuse (voir.js), téléchargement d'un
+// geste avec sa progression (charge.js).
+// CONSOMME : noyau.js, vue.js, garde.js, minis.js, voir.js, charge.js,
+// aiguille.js, sw.js (service worker), le JSON `#reglages` (adresse de
+// l'espace, clé de page, boîte) et les fonctions classiques `son`, `dosOk`,
+// `armePave(rendu)`, `intro` (anime.js, tirées de la page servie).
 
 import * as N from "./noyau.js";
 import * as V from "./vue.js";
-import { zipPossible } from "./zip.js";
+import * as G from "./garde.js";
+import * as M from "./minis.js";
+import { voir, sortVoir } from "./voir.js";
+import { telecharge } from "./charge.js";
 import * as A from "./aiguille.js";
 
 const R = JSON.parse(document.getElementById("reglages").textContent);
 const main = document.querySelector("main");
 const corps = main.querySelector(".corps");
-let partage = null;                 // {k, index, l}
+let partage = null;                 // {k, index, l} : montré seulement avec sa preuve (garde.js)
 let dossier = "";
+let minis = new Map();
+const ATTENTE_MINIS = 4000;
 
 const url = (id) => `${R.api}/drive/v3/files/${encodeURIComponent(id)}?alt=media&key=${R.cle}`;
 
 function pose(html, classe) {
+  sortVoir();
   main.className = classe || "carte";
   corps.innerHTML = html;
   corps.querySelectorAll(".reessayer").forEach((b) => b.addEventListener("click", () => {
@@ -65,6 +75,8 @@ async function parBoite(m) {
 
 async function debut() {
   clearTimeout(attente);
+  partage = null;
+  G.purge();
   const b = /^#b\.([A-Za-z0-9_-]{20,64})\.([A-Za-z0-9_-]{43})$/.exec(location.hash);
   if (b) return parBoite(b);
   const l = N.lien(location.hash);
@@ -76,33 +88,36 @@ async function debut() {
     try { return versRelais(await A.ouvreRenvoi(l.racine, octets)); }
     catch { return pose(V.message("lien")); }
   }
-  if (!l.chiffres) return ouvre(l, await N.cle(l.racine), octets);
+  if (!l.chiffres) {
+    try { return ouvre(l, await G.ouvreSansCode(l, octets)); }
+    catch { return pose(V.message("lien")); }
+  }
   let non = false;
   try { non = !!sessionStorage.getItem("dos-non"); sessionStorage.removeItem("dos-non"); } catch { /* */ }
   demandeCode(l, octets, non);
 }
 
+// Le pavé n'a ni champ ni formulaire envoyable : `armePave` rend les chiffres
+// tapés à `garde.ouvreAvecCode`, de main en main, en mémoire (VERROU n°548).
 function demandeCode(l, octets, refuse) {
-  pose(V.pave(l.chiffres, refuse), "carte pavepage");
-  armePave();
-  corps.querySelector("form").addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const code = corps.querySelector("input[name=code]").value;
-    const k = await N.cle(l.racine, code);
-    try { await N.ouvreIndex(k, octets); }
+  const h = V.pave(l.chiffres, refuse);
+  if (!h) return pose(V.message("lien"));
+  pose(h, "carte pavepage");
+  armePave(async (chiffres) => {
+    let ouvert;
+    try { ouvert = await G.ouvreAvecCode(l, chiffres, octets); }
     catch {
       // Comme la page servie : la page se recharge et dit « Ce n'est pas le bon code ».
+      G.purge("code refusé");
       try { sessionStorage.setItem("dos-non", "1"); } catch { /* */ }
       return setTimeout(() => location.reload(), 300);
     }
     try { sessionStorage.setItem("dos-code", "1"); } catch { /* sans stockage */ }
-    ouvre(l, k, octets);
+    ouvre(l, ouvert);
   });
 }
 
-async function ouvre(l, k, octets) {
-  let index;
-  try { index = await N.ouvreIndex(k, octets); } catch { return pose(V.message("lien")); }
+async function ouvre(l, { k, index }) {
   if (index.expire && index.expire <= Date.now() / 1000) return pose(V.message("expire"));
   // Un dossier partagé s'ouvre DEDANS, comme sur la page servie par le PC.
   const pre = index.nom + "/";
@@ -111,8 +126,17 @@ async function ouvre(l, k, octets) {
   partage = { l, k, index };
   frappe("v");
   dossier = "";
+  // Les miniatures avant la liste (rien ne saute) ; trop lentes : elles suivent.
+  const attendues = M.charge(partage, url);
+  minis = await Promise.race([attendues, new Promise((ok) => setTimeout(() => ok(null), ATTENTE_MINIS))])
+    || new Map();
   montre();
   intro();
+  if (!minis.size) attendues.then((m) => {
+    if (!G.prouve(partage)) return;
+    minis = m;
+    M.pose(corps, m, partage.index.elements);
+  });
 }
 
 function contenu(chemin) {
@@ -138,15 +162,17 @@ function sous(chemin) {
 }
 
 function montre() {
+  if (!G.prouve(partage)) return G.purge("liste demandée sans preuve");   // VERROU n°548
   const { index } = partage, tous = index.elements;
   if (tous.length === 1 && !tous[0].p.includes("/")) {
-    pose(V.accueil(tous[0], index.expire));
+    pose(V.accueil(tous[0], index.expire, minis.get(tous[0].n)));
   } else {
     const octets = tous.reduce((s, el) => s + el.t, 0);
     const bouton = dossier ? `<button class="principal" type="button" data-d="${V.esc(dossier)}">Télécharger ce dossier</button>`
       : `<button class="principal" type="button" data-d="">Télécharger tout</button>`;
     pose(V.entete(index.nom, tous.length, octets, index.expire, index.total) +
-      `<form autocomplete="off">${V.fil(index.nom, dossier)}${bouton}<ul>${contenu(dossier).map(V.ligne).join("")}</ul></form>`,
+      `<form autocomplete="off">${V.fil(index.nom, dossier)}${bouton}<ul>${contenu(dossier).map((el) =>
+        V.ligne(el, minis.get(el.n))).join("")}</ul></form>`,
     "carte liste");
   }
   corps.querySelectorAll("a[data-d]").forEach((a) => a.addEventListener("click", (e) => {
@@ -154,13 +180,29 @@ function montre() {
     dossier = a.dataset.d;
     montre();
   }));
+  corps.querySelectorAll("a[data-v]").forEach((a) => a.addEventListener("click", (e) => {
+    e.preventDefault();
+    const el = partage.index.elements.find((x) => String(x.n) === a.dataset.v);
+    if (el) voir(ctx(), el);
+  }));
   corps.querySelectorAll("button[data-n], button[data-d]").forEach((b) => b.addEventListener("click", () => {
     const els = b.dataset.n !== undefined ? partage.index.elements.filter((el) => String(el.n) === b.dataset.n)
       : sous(b.dataset.d);
-    telecharge(els, b.dataset.n !== undefined ? null
-      : (b.dataset.d.split("/").pop() || partage.index.nom), b);
+    lance(els, b.dataset.n !== undefined ? null : (b.dataset.d.split("/").pop() || partage.index.nom), b);
   }));
 }
+
+function lance(els, groupe, b) {
+  if (!G.prouve(partage)) return G.purge("téléchargement demandé sans preuve");
+  telecharge({ partage, url, els, groupe, b, frappe, refus: ditRefus });
+}
+
+// Ce que la visionneuse reçoit : la page, ses miniatures, les voisins qui se regardent.
+const ctx = () => ({ partage, url, main, corps, minis, frappe, refus: ditRefus,
+  voisins: (el) => contenu(el.p.includes("/") ? el.p.slice(0, el.p.lastIndexOf("/")) : "")
+    .filter((x) => !x.dossier && Array.isArray(x.a)),
+  retour: () => (G.prouve(partage) ? montre() : debut()),
+  telecharge: (els, b) => lance(els, null, b) });
 
 function ditRefus(b, raison) {
   const vieux = corps.querySelector(".refus");
@@ -172,70 +214,10 @@ function ditRefus(b, raison) {
   });
 }
 
-const id = () => Array.from(crypto.getRandomValues(new Uint8Array(12)), (x) =>
-  x.toString(16).padStart(2, "0")).join("");
-
-// `groupe` : null = un fichier ; sinon le nom de l'archive (dossier ou tout).
-async function telecharge(els, groupe, b) {
-  if (!els.length) return;
-  const base = groupe === null ? "" : (b.dataset.d ? b.dataset.d + "/" : "");
-  const elements = await Promise.all(els.map(async (el) => ({ url: url(el.f), t: el.t, d: el.d,
-    nom: el.p.slice(base.length), cle: await N.cleElement(partage.k, el.n) })));
-  frappe("t");
-  const sw = navigator.serviceWorker && navigator.serviceWorker.controller;
-  if (groupe !== null && !zipPossible(elements.map((e) => ({ nom: e.nom, taille: e.t })))) {
-    for (const el of elements) await telecharge([els[elements.indexOf(el)]], null, b);
-    return;
-  }
-  const demande = { type: "prepare", id: id(), zip: groupe !== null, elements,
-    nom: groupe === null ? elements[0].nom.split("/").pop() : groupe + ".zip" };
-  if (!sw) return enMemoire(demande, b);
-  await new Promise((ok) => { const c = new MessageChannel(); c.port1.onmessage = ok; sw.postMessage(demande, [c.port2]); });
-  suit(demande.id, b);
-  const cadre = document.createElement("iframe");
-  cadre.hidden = true;
-  cadre.src = "dl/" + demande.id;
-  document.body.appendChild(cadre);
-  setTimeout(() => cadre.remove(), 600000);
-}
-
-function suit(ident, b) {
-  const garde = b.innerHTML;
-  const ecoute = (e) => {
-    const m = e.data;
-    if (!m || m.id !== ident) return;
-    if (m.type === "avance" && b.classList.contains("principal")) b.textContent = N.lisible(m.octets);
-    if (m.type === "fini" || m.type === "erreur") {
-      navigator.serviceWorker.removeEventListener("message", ecoute);
-      b.innerHTML = garde;
-      if (m.type === "fini") dosOk(b); else ditRefus(b, m.raison);
-    }
-  };
-  navigator.serviceWorker.addEventListener("message", ecoute);
-}
-
-// Sans service worker (navigation privée de certains navigateurs) : un fichier
-// à la fois, déchiffré en mémoire puis offert. Plus lent, jamais faux.
-async function enMemoire(demande, b) {
-  if (demande.zip) {
-    for (const el of demande.elements) await enMemoire(Object.assign({}, demande, { zip: false,
-      elements: [el], nom: el.nom.split("/").pop() }), b);
-    return;
-  }
-  const el = demande.elements[0];
-  try {
-    const r = await fetch(el.url, { credentials: "omit", cache: "no-store" });
-    if (!r.ok) throw N.raison(r.status, await r.text().catch(() => ""));
-    const blob = await new Response(r.body.pipeThrough(N.dechiffreur(el.cle))).blob();
-    const a = Object.assign(document.createElement("a"), { href: URL.createObjectURL(blob), download: demande.nom });
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(a.href), 60000);
-    dosOk(b);
-  } catch (r) {
-    ditRefus(b, typeof r === "string" ? r : "reseau");
-  }
-}
-
 window.addEventListener("hashchange", debut);
+// GARDE-FOU n°548 : un contenu visible sans preuve ramène au pavé, purgé.
+// La charpente d'origine de la carte : le garde-fou la remet si une injection l'a remplacée.
+const charpente = [...main.children];
+G.surveille(main, () => partage, () => { partage = null; main.replaceChildren(...charpente); debut(); });
 if (navigator.serviceWorker) navigator.serviceWorker.register("sw.js").catch(() => {});
 debut();

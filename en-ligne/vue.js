@@ -3,7 +3,10 @@
 // celle servie par le PC. Rien n'est redessiné ici à la main : tuiles, pavé et
 // textes sont des GABARITS tirés à la génération des modules de la page servie
 // (`outils/page_en_ligne.py`), ce fichier ne fait que les remplir.
-// OFFRE : tuile, entete, ligne, accueil, pave, message, refus, restant, date.
+// n°548 : une ligne regardable (genre `a` écrit au dépôt) porte `data-v` (clic =
+// visionneuse, voir.js) ; la tuile d'attente `span.im[data-t]` reçoit sa
+// miniature en place (minis.js) ; pas de pavé à lettres en ligne.
+// OFFRE : tuile, image, entete, ligne, accueil, pave, message, refus, restant, date.
 // CONSOMME : lisible (noyau.js), le JSON `#gabarits` de la page.
 
 import { PHRASES, lisible } from "./noyau.js";
@@ -53,16 +56,29 @@ export function entete(nom, n, octets, expire, total) {
   return `<div class="tete">${tuile(null, 48)}<div><h1>${esc(nom)}</h1><p>${esc(joint(m))}</p></div></div>`;
 }
 
+// n°548 : la miniature (adresse `data:` vérifiée par minis.js) ou la tuile du
+// type ; `data-t` la remplace en place quand le paquet arrive après la liste.
+export function image(el, mini, cote = 40) {
+  const dedans = mini ? `<img class="mini" src="${esc(mini)}" alt="" width="${cote}" height="${cote}">`
+    : tuile(el, cote);
+  return `<span class="im" data-t="${el.n}" data-c="${cote}">${dedans}</span>`;
+}
+
+// Un fichier qui se regarde (genre d'aperçu écrit dans l'index) : nom et image
+// mènent à la visionneuse (`data-v`), comme sur la page servie.
+const seVoit = (el) => !el.dossier && Array.isArray(el.a);
+
 // Une ligne : `el` un fichier de l'index, ou {dossier, nom, n, octets, chemin}.
-export function ligne(el) {
+export function ligne(el, mini) {
   const nom = el.dossier ? el.nom : el.p.split("/").pop();
   const meta = el.dossier ? joint(["Dossier", pluriel(el.n, "fichier"), lisible(el.octets)])
     : joint([el.y, lisible(el.t), date(el.d)]);
-  const titre = el.dossier
-    ? `<a class="nm" href="" data-d="${esc(el.chemin)}">${esc(nom)}</a>`
-    : `<span class="nm">${esc(nom)}</span>`;
+  const titre = el.dossier ? `<a class="nm" href="" data-d="${esc(el.chemin)}">${esc(nom)}</a>`
+    : seVoit(el) ? `<a class="nm" href="" data-v="${el.n}">${esc(nom)}</a>` : `<span class="nm">${esc(nom)}</span>`;
+  let img = el.dossier ? tuile(null) : image(el, mini);
+  if (seVoit(el)) img = `<a class="vers" href="" data-v="${el.n}" tabindex="-1" aria-hidden="true">${img}</a>`;
   const valeur = el.dossier ? `data-d="${esc(el.chemin)}"` : `data-n="${el.n}"`;
-  return `<li>${tuile(el.dossier ? null : el)}<div class="tx">${titre}<span class="mt">${esc(meta)}</span></div>` +
+  return `<li>${img}<div class="tx">${titre}<span class="mt">${esc(meta)}</span></div>` +
     `<button class="dl" type="button" ${valeur} aria-label="Télécharger ${esc(nom)}">${FLECHE}</button></li>`;
 }
 
@@ -75,15 +91,23 @@ export function fil(nom, chemin) {
 }
 
 // La page d'un fichier seul : le bouton d'abord, puis le fichier.
-export function accueil(el, expire) {
+export function accueil(el, expire, mini) {
   const meta = joint([el.y, lisible(el.t), date(el.d)]);
+  let img = image(el, mini, mini ? 72 : 48), titre = esc(el.p);
+  if (seVoit(el)) {
+    img = `<a class="vers" href="" data-v="${el.n}" aria-label="Voir">${img}</a>`;
+    titre = `<a class="nm" href="" data-v="${el.n}">${titre}</a>`;
+  }
   return `<form autocomplete="off"><button type="button" data-n="${el.n}">Télécharger</button></form>` +
-    `<div class="tete bas-bouton">${tuile(el, 48)}<div><h1>${esc(el.p)}</h1><p>${esc(meta)}</p></div></div>` +
+    `<div class="tete bas-bouton">${img}<div><h1>${titre}</h1><p>${esc(meta)}</p></div></div>` +
     `<p>${esc("Disponible " + restant(expire))}</p>`;
 }
 
+// n°548 : un pavé de N chiffres seulement (le dépôt refuse tout autre code) ;
+// aucun champ ni formulaire envoyable (verrou de garde.js).
 export function pave(n, refuse) {
-  let h = G.pave[String(n)] || G.pave.texte;
+  let h = G.pave[String(n)];
+  if (!h) return null;
   if (refuse) h = h.replace("data-pave", "data-pave data-non") + G.refus_code;
   return h;
 }
