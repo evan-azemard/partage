@@ -232,5 +232,9 @@ window.addEventListener("hashchange", debut);
 // La charpente d'origine de la carte : le garde-fou la remet si une injection l'a remplacée.
 const charpente = [...main.children];
 G.surveille(main, () => partage, () => { partage = null; main.replaceChildren(...charpente); debut(); });
+// GARDE-FOU n°575 bis : quitter la page OUBLIE le partage ouvert (preuve, liste) ; une page
+// rendue par le cache avant-arrière du navigateur (« Précédent ») revient donc au pavé.
+window.addEventListener("pagehide", () => { G.oublie(); partage = null; main.replaceChildren(...charpente); });
+window.addEventListener("pageshow", (e) => { if (e.persisted) debut(); });
 if (navigator.serviceWorker) navigator.serviceWorker.register("sw.js").catch(() => {});
 debut();
