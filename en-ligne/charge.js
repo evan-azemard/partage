@@ -9,12 +9,18 @@
 // le service worker attend la demande qui suit (sw.js) ; plusieurs fichiers =
 // UNE archive (ZIP64 au besoin, zip.js).
 // Sans service worker : déchiffré en mémoire (archive comprise), puis offert.
+// n°660 : la VOIE est choisie par `voie.js` (verrou : les navigateurs à moteur WebKit passent
+// par la mémoire, en archives bornées) ; `suit` est le garde-fou qui reprend par la
+// mémoire un téléchargement que le service worker n'a pas reçu ou a vu interrompu.
 // OFFRE : ident, prepare, telecharge, barre, clair.
 // CONSOMME : cleElement, dechiffreur, lisible, raison (noyau.js), zipFlux,
 // zipTaille (zip.js), `dosOk` (anime.js).
 
 import * as N from "./noyau.js";
 import { zipFlux, zipTaille } from "./zip.js";
+import * as W from "./voie.js";
+
+const GARDE_MS = 12000;          // n°660 : délai pour que le service worker reçoive le lien
 
 export const ident = () => Array.from(crypto.getRandomValues(new Uint8Array(12)), (x) =>
   x.toString(16).padStart(2, "0")).join("");
@@ -34,6 +40,7 @@ export function barre(ici, verbe, nom, total) {
   const phrase = z.querySelector("span"), p = z.querySelector("progress");
   const dit = (n) => {
     p.value = Math.min(n, total);
+    if (z.dataset.nom) nom = z.dataset.nom;           // n°660 : la partie en cours
     phrase.textContent = `${verbe} de « ${nom} » : ${N.lisible(n)} sur ${N.lisible(total)}`;
   };
   dit(0);
@@ -48,17 +55,23 @@ export function barre(ici, verbe, nom, total) {
 // `groupe` : null = un fichier ; sinon le nom de l'archive (dossier ou tout).
 // Appelé DANS le clic : rien d'async avant que le lien parte.
 export function telecharge(o) {
-  const { partage, url, els, groupe, b, frappe, refus } = o;
+  const { partage, url, els, groupe, b, frappe, refus, max } = o;
   if (!els.length) return;
   const base = groupe === null ? "" : (b.dataset.d ? b.dataset.d + "/" : "");
   const nom = groupe === null ? els[0].p.split("/").pop() : groupe + ".zip";
   const total = groupe === null ? els[0].t
     : zipTaille(els.map((el) => ({ nom: el.p.slice(base.length), taille: el.t })));
-  const sw = navigator.serviceWorker && navigator.serviceWorker.controller;
+  const sw = W.flux() && navigator.serviceWorker.controller;      // VERROU n°660
   const id = ident();
   const suivi = barre(b.closest("li") ? b.closest("li").querySelector(".mt") : b, "Téléchargement", nom, total);
+  let demande = null, attendu = null;
+  const reprise = (pourquoi) => {                                 // GARDE-FOU n°660
+    W.retient(pourquoi);
+    const d = () => enMemoire(demande, b, suivi, refus, max);
+    if (demande) d(); else attendu = d;
+  };
   if (sw) {
-    suit(id, b, suivi, refus);
+    suit(id, b, suivi, refus, reprise);
     // Une NAVIGATION dans le geste (un lien `download` ne passe pas par le service
     // worker de tous les navigateurs) : la réponse est une pièce jointe, la page reste.
     const a = Object.assign(document.createElement("a"), { href: "dl/" + id, hidden: true });
@@ -68,18 +81,28 @@ export function telecharge(o) {
   }
   prepare(partage, url, els, base).then((elements) => {
     frappe("t");
-    const demande = { type: "prepare", id, zip: groupe !== null, elements, nom };
-    if (sw) sw.postMessage(demande); else enMemoire(demande, b, suivi, refus);
+    demande = { type: "prepare", id, zip: groupe !== null, elements, nom };
+    if (attendu) attendu();
+    else if (sw) sw.postMessage(demande);
+    else enMemoire(demande, b, suivi, refus, max);
   });
 }
 
-function suit(id, b, suivi, refus) {
+// GARDE-FOU n°660 : le service worker doit dire « reçu » dans les 12 s ; un flux
+// jamais reçu, ou coupé avant la fin (« coupe »), repart par la mémoire, une fois.
+function suit(id, b, suivi, refus, reprise) {
+  let recu = false, fini = false;
+  const stop = () => { fini = true; navigator.serviceWorker.removeEventListener("message", ecoute); };
+  const minuterie = setTimeout(() => { if (!recu && !fini) { stop(); reprise("lien jamais reçu"); } }, GARDE_MS);
   const ecoute = (e) => {
     const m = e.data;
     if (!m || m.id !== id) return;
-    if (m.type === "avance") suivi.dit(m.octets);
+    if (m.type === "recu") recu = true;
+    if (m.type === "avance") { recu = true; suivi.dit(m.octets); }
+    if (m.type === "coupe") { clearTimeout(minuterie); stop(); reprise("flux interrompu"); }
     if (m.type === "fini" || m.type === "erreur") {
-      navigator.serviceWorker.removeEventListener("message", ecoute);
+      clearTimeout(minuterie);
+      stop();
       suivi.fin(m.type === "fini");
       if (m.type === "fini") dosOk(b); else refus(b, m.raison);
     }
@@ -97,22 +120,35 @@ export async function clair(el, compte) {
     transform(m, s) { compte(m.length); s.enqueue(m); } }));
 }
 
-// Sans service worker (navigation privée de certains navigateurs) : tout en
-// mémoire puis offert, l'archive comprise. Plus lent, jamais faux.
-async function enMemoire(d, b, suivi, refus) {
+// Sans service worker, ou quand il est contourné (n°660 : moteur WebKit) :
+// déchiffré en mémoire puis offert. Une archive ne dépasse JAMAIS `max` octets
+// (VERROU : `decoupe`, puis refus d'en bâtir une plus grosse) : au-delà, plusieurs
+// archives « Nom (i sur n).zip », l'une après l'autre. Plus lent, jamais faux.
+async function enMemoire(d, b, suivi, refus, max = W.max()) {
   let n = 0;
   const compte = (k) => suivi.dit(n += k);
   try {
-    const flux = d.zip ? zipFlux(d.elements.map((el) => ({ nom: el.nom, taille: el.t, date: el.d,
-      flux: () => clair(el, compte) }))) : await clair(d.elements[0], compte);
-    const blob = await new Response(flux).blob();
-    const a = Object.assign(document.createElement("a"), { href: URL.createObjectURL(blob), download: d.nom });
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+    const parts = d.zip ? W.decoupe(d.elements, max) : [d.elements];
+    for (let i = 0; i < parts.length; i++) {
+      const els = parts[i], nom = W.nomPartie(d.nom, i, parts.length);
+      if (d.zip && els.length > 1 && els.reduce((s, el) => s + el.t, 0) > max) throw "trop";
+      suivi.z.dataset.nom = nom;
+      const flux = d.zip ? zipFlux(els.map((el) => ({ nom: el.nom, taille: el.t, date: el.d,
+        flux: () => clair(el, compte) }))) : await clair(els[0], compte);
+      offre(await new Response(flux).blob(), nom);
+    }
     suivi.fin(true);
     dosOk(b);
   } catch (r) {
     suivi.fin(false);
     refus(b, typeof r === "string" ? r : "reseau");
   }
+}
+
+function offre(blob, nom) {
+  const a = Object.assign(document.createElement("a"), { href: URL.createObjectURL(blob), download: nom });
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 60000);
 }

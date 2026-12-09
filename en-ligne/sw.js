@@ -259,11 +259,14 @@ function zipFlux(entrees, force = false) {
 // `voir/<id>` sert la visionneuse EN LIGNE (type de la liste fermée, réutilisable
 // 10 min pour les lecteurs audio et vidéo) ; « avance » dit aussi le total ;
 // « purge » (garde-fou de garde.js) oublie toute demande.
+// n°660 : « recu » dès que le lien `dl/` trouve sa demande, « coupe » si le
+// navigateur abandonne le flux avant 1 Mio (moteur WebKit : 0 octet enregistré) :
+// la page (garde-fou de charge.js) reprend alors par la mémoire.
 // CONSOMME : dechiffreur, raison (noyau.js), zipFlux, zipTaille (zip.js).
 
 const ATTENTE = new Map();
 const ATTENDUS = new Map();          // n°548 : un lien `dl/` cliqué AVANT que sa demande arrive
-const VOIR_S = 600000, PRET_S = 120000, DELAI_DEMANDE = 15000;
+const VOIR_S = 600000, PRET_S = 120000, DELAI_DEMANDE = 15000, COUPE_AVANT = 1 << 20;
 // Ce qu'une visionneuse reçoit EN LIGNE : liste fermée (jamais HTML ni SVG,
 // rien d'exécutable sur l'origine de la page), le reste part en téléchargement.
 const VUS = /^(image\/(png|jpeg|gif|webp|avif|bmp)|application\/pdf|audio\/[a-z0-9.+-]+|video\/[a-z0-9.+-]+|text\/plain; charset=utf-8)$/;
@@ -299,7 +302,7 @@ self.addEventListener("fetch", (e) => {
   if (u.origin !== self.location.origin || !m) return;
   e.respondWith(demande(m[2]).then((d) => {
     if (!d) return new Response(null, { status: 204 });
-    if (m[1] === "dl") { ATTENTE.delete(m[2]); return sert(d, false); }
+    if (m[1] === "dl") { ATTENTE.delete(m[2]); dit(d, { type: "recu" }); return sert(d, false); }
     return d.voir ? sert(d, true) : new Response(null, { status: 204 });
   }));
 });
@@ -369,16 +372,20 @@ async function sert(d, voir) {
 // « Réessayer », le navigateur voit un téléchargement échoué, jamais un faux fichier.
 function surveille(d, flux) {
   const lecteur = flux.getReader();
+  let n = 0;
   return new ReadableStream({
     async pull(s) {
       try {
         const { done, value } = await lecteur.read();
-        if (done) s.close(); else s.enqueue(value);
+        if (done) s.close(); else { n += value.length; s.enqueue(value); }
       } catch (err) {
         dit(d, { type: "erreur", raison: (err && err.raison) || "reseau" });
         s.error(err);
       }
     },
-    cancel(r) { return lecteur.cancel(r); },
+    cancel(r) {
+      if (n < COUPE_AVANT) dit(d, { type: "coupe" });          // n°660
+      return lecteur.cancel(r);
+    },
   });
 }

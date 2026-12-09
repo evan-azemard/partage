@@ -17,6 +17,7 @@
 // l'espace, clé de page, boîte) et les fonctions classiques `son`, `dosOk`,
 // `armePave(rendu)`, `intro` (anime.js, tirées de la page servie).
 
+import * as W from "./voie.js";
 import * as N from "./noyau.js";
 import * as V from "./vue.js";
 import * as G from "./garde.js";
@@ -44,9 +45,10 @@ function pose(html, classe) {
   corps.innerHTML = html;
   corps.querySelectorAll(".reessayer").forEach((b) => b.addEventListener("click", () => {
     son("frappe");
-    debut();
+    G.aNeuf(b);   // n°660 : tout remis à neuf, puis le lien relu
   }));
 }
+
 
 async function frappe(quoi) {
   try {
@@ -207,7 +209,7 @@ function montre() {
 
 function lance(els, groupe, b) {
   if (!G.prouve(partage)) return G.purge("téléchargement demandé sans preuve");
-  telecharge({ partage, url, els, groupe, b, frappe, refus: ditRefus });
+  telecharge({ partage, url, els, groupe, b, frappe, refus: ditRefus, max: W.max() });
 }
 
 // Ce que la visionneuse reçoit : la page, ses miniatures, les voisins qui se regardent.

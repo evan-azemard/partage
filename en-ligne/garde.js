@@ -17,7 +17,7 @@
 // worker) au départ et à chaque refus ; `surveille` regarde la page : une liste,
 // un nom de fichier ou un bouton de téléchargement visibles SANS preuve ⇒ purge,
 // retour au pavé, coupable écrit dans la console (`[garde n°548]`).
-// OFFRE : purge, ouvreAvecCode, ouvreSansCode, prouve, oublie, surveille.
+// OFFRE : purge, aNeuf, ouvreAvecCode, ouvreSansCode, prouve, oublie, surveille.
 // CONSOMME : cle, ouvreIndex (noyau.js).
 
 import * as N from "./noyau.js";
@@ -80,4 +80,19 @@ export function surveille(main, etat, retour) {
     attributeFilter: ["class"] });
   setInterval(regarde, 1000);
   return regarde;
+}
+
+// n°660 (Evan : « le bouton doit vider le cache, la session, le stockage local… pour
+// vraiment refaire fonctionner ») : « Réessayer » d'une page entière remet TOUT à neuf
+// (stockages, caches, service worker désinscrit), puis recharge : l'aiguillage est relu.
+export async function aNeuf(b) {
+  b.disabled = true;
+  b.textContent = "Remise à neuf…";
+  purge("réessayer : page remise à neuf");
+  try { if (globalThis.caches) for (const c of await caches.keys()) await caches.delete(c); } catch { /* */ }
+  try {
+    const sw = navigator.serviceWorker;
+    if (sw && sw.getRegistrations) for (const r of await sw.getRegistrations()) await r.unregister();
+  } catch { /* */ }
+  location.reload();
 }
