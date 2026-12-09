@@ -30,13 +30,13 @@ import { voir, sortVoir } from "./voir.js";
 import { telecharge } from "./charge.js";
 import * as A from "./aiguille.js";
 import { normalise } from "./genres.js";
-import { complete } from "./minis_ici.js";
+import { complete } from "./minis_ici.js"; import { erreur as signale } from "./signale.js";   // n°662 livrable 8
 
 const R = JSON.parse(document.getElementById("reglages").textContent);
 const main = document.querySelector("main");
 const corps = main.querySelector(".corps");
 let partage = null;                 // {k, index, l} : montré seulement avec sa preuve (garde.js)
-let dossier = "";
+let dossier = "", idx = "";          // idx : l'index du lien lu (signalements, n°662)
 let minis = new Map();
 let paquetLu = false;               // le paquet du dépôt connu : le navigateur fait le reste
 const ATTENTE_MINIS = 4000;
@@ -56,13 +56,13 @@ function pose(html, classe) {
 }
 
 // Un état en feuille, avec le journal de la visite sous « Détails » quand il sert.
-const etat = (cle, avecJournal) => { arret(); pose(V.etat(cle, avecJournal ? A.journal() : [])); };
+const etat = (cle, avecJournal) => { arret(); signale(cle, frappe, idx); pose(V.etat(cle, avecJournal ? A.journal() : [])); };
 const ATTENTE = (n) => pose(V.etat("attente", [], "", ` Essai ${n}.`));
 
 async function frappe(quoi) {
   try {
     const h = new Uint8Array(await crypto.subtle.digest("SHA-256",
-      new TextEncoder().encode("songe-nuage:" + partage.l.index)));
+      new TextEncoder().encode("songe-nuage:" + (partage ? partage.l.index : idx))));
     const sujet = "dream-" + Array.from(h, (b) => b.toString(16).padStart(2, "0")).join("").slice(0, 32);
     await fetch(`${R.boite}/${sujet}`, { method: "POST", body: quoi, credentials: "omit" });
   } catch { /* une visite non comptée ne bloque jamais le receveur */ }
@@ -104,7 +104,7 @@ async function debut() {
   G.purge();
   const b = /^#b\.([A-Za-z0-9_-]{20,64})\.([A-Za-z0-9_-]{43})$/.exec(location.hash);
   if (b) return parBoite(b);
-  const l = N.lien(location.hash);
+  const l = N.lien(location.hash); idx = l ? l.index : "";
   if (!l) return etat("lien");
   pose(`<div class="charge" role="status">Ouverture du partage…</div>`);
   let octets;
@@ -221,7 +221,7 @@ function lance(els, groupe, b) {
 }
 
 // Ce que la visionneuse reçoit : la page, ses miniatures, les voisins qui se regardent.
-const ctx = () => ({ partage, url, main, corps, minis, frappe, refus: ditRefus,
+const ctx = () => ({ partage, url, main, corps, minis, frappe, refus: ditRefus, index: idx,
   voisins: (el) => contenu(el.p.includes("/") ? el.p.slice(0, el.p.lastIndexOf("/")) : "")
     .filter((x) => !x.dossier && Array.isArray(x.a)),
   retour: () => (G.prouve(partage) ? montre() : debut()),
@@ -231,7 +231,7 @@ const ctx = () => ({ partage, url, main, corps, minis, frappe, refus: ditRefus,
 function ditRefus(b, raison) {
   if (raison === "introuvable") raison = partage && partage.index.total ? "total" : "fini";   // jamais « Lien inconnu »
   const [titre, texte] = V.G.textes[raison] || V.G.textes.reseau;
-  A.note("téléchargement : " + raison);
+  A.note("téléchargement : " + raison); signale(raison === "corrompu" ? raison : "telechargement", frappe, idx);
   DOSJ.splice(0, DOSJ.length, ...A.journal());
   dosFeuille(raison === "bloque" ? "pause" : "err", titre, texte,
     [["Fermer", dosFerme], ["Réessayer", () => { dosFerme(); b.click(); }, 1]], 1);

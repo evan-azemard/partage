@@ -12,6 +12,7 @@
 // OFFRE : voir(ctx, el), sortVoir(). CONSOMME : ident, prepare, barre, clair (charge.js),
 // esc, date (vue.js), lisible (noyau.js), prouve (garde.js).
 
+import { erreur as signale } from "./signale.js";
 import * as N from "./noyau.js";
 import * as V from "./vue.js";
 import { barre, clair, ident, prepare } from "./charge.js";
@@ -38,7 +39,7 @@ function bout(classe, voisin, texte) {
     : `<span class="fleche ${classe}" aria-disabled="true">${texte}</span>`;
 }
 
-// ctx : {partage, url, main, corps, minis, voisins(el), retour(), telecharge(els, b), frappe, refus}
+// ctx : {partage, url, main, corps, minis, voisins(el), retour(), telecharge(els, b), frappe, refus, index}
 export function voir(ctx, el) {
   if (!prouve(ctx.partage)) return ctx.retour();
   const genre = el.a[1], nom = el.p.split("/").pop();
@@ -129,6 +130,7 @@ async function charge(ctx, el, o) {
     o.suivi.fin(true, 0);
   } catch (r) {
     o.suivi.fin(false);
+    if (r !== "lourd") signale(r === "corrompu" ? r : "apercu", ctx.frappe, ctx.index);   // n°662 livrable 8
     const phrase = r === "lourd" ? "Trop lourd pour être regardé ici : téléchargez-le."
       : N.PHRASES[r] || N.PHRASES.reseau;
     o.ici.insertAdjacentHTML("afterend", V.refus(phrase));
