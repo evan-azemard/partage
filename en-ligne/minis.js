@@ -7,22 +7,38 @@
 // Un partage déposé avant n°548 n'a pas de paquet : le navigateur fait les
 // miniatures des images et des textes (minis_ici.js, n°575).
 // OFFRE : charge(partage, url) -> Map(n -> adresse data:), pose(racine, images).
-// CONSOMME : ouvreJson (noyau.js), image (vue.js).
+// n°17 : un paquet REFUSÉ (réseau, accès limité par le stockage en ligne) n'est plus une
+// Map vide muette : il se redemande au rythme de la reconnexion (4, 8, 16… s) tant que le
+// partage est ouvert ; page.js pose les miniatures en place dès qu'elles arrivent.
+// CONSOMME : ouvreJson, lit (noyau.js), image (vue.js), note, reessayable, attente
+// (aiguille.js), prouve (garde.js).
 
 import * as N from "./noyau.js";
 import { image } from "./vue.js";
+import { attente, note, reessayable } from "./aiguille.js";
+import { prouve } from "./garde.js";
+
+const dort = (ms) => new Promise((ok) => setTimeout(ok, ms));
 
 // Un JPEG en base64 commence par « /9j/ » ; rien d'autre n'entre dans un `src`.
 const JPEG = /^\/9j\/[A-Za-z0-9+/]+={0,2}$/;
 
-export async function charge(partage, url) {
+export async function charge(partage, url, essais = 8) {
   const images = new Map();
   const id = partage.index.mp;
   if (!id) return images;
+  let octets = null;
+  for (let n = 1; !octets; n++) {
+    try { octets = await N.lit(url(id), (f) => note("miniatures : " + f)); }
+    catch (r) {
+      if (!reessayable(r) || n >= essais || !prouve(partage)) return images;
+      note(`miniatures : nouvel essai dans ${attente(n) / 1000} s`);
+      await dort(attente(n));
+      if (!prouve(partage)) return images;
+    }
+  }
   try {
-    const r = await fetch(url(id), { credentials: "omit", cache: "no-store" });
-    if (!r.ok) return images;
-    const paquet = await N.ouvreJson(partage.k, "minis", new Uint8Array(await r.arrayBuffer()));
+    const paquet = await N.ouvreJson(partage.k, "minis", octets);
     for (const [n, b64] of Object.entries((paquet && paquet.images) || {}))
       if (/^\d+$/.test(n) && typeof b64 === "string" && JPEG.test(b64))
         images.set(Number(n), "data:image/jpeg;base64," + b64);

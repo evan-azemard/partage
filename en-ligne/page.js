@@ -1,25 +1,11 @@
-// LA PAGE EN LIGNE, SON DÉROULÉ : lire le lien, demander le code s'il y en a
-// un, ouvrir l'index, montrer la liste (dossiers compris), télécharger.
-// POURQUOI : le partage « En ligne » marche PC éteint ; la page publique fait
-// tout dans le navigateur du receveur, sans compte et sans nom de service.
-// Échéance refusée ici même avant la purge ; visites frappées sur la boîte, lues par le PC.
-// n°535 : un lien basculé suit son aiguillage (aiguille.js) : renvoi vers le PC,
-// ou lien du PC lu dans la boîte durable du poste (`#b.<jeton>.<clé>`).
-// n°548 : le code ne passe QUE par `garde.js` (verrou + garde-fou, voir son
-// en-tête) ; miniatures (minis.js), visionneuse (voir.js), téléchargement d'un
-// geste avec sa progression (charge.js).
-// n°575 : le genre d'aperçu vient de l'extension (genres.js, VERROU : un ancien
-// partage se regarde, un genre forgé ne compte pas) ; une ligne regardable sans
-// miniature reçoit celle faite par le navigateur (minis_ici.js, GARDE-FOU).
-// CONSOMME : noyau.js, vue.js, garde.js, minis.js, minis_ici.js, genres.js, voir.js, charge.js,
-// aiguille.js, sw.js (service worker), le JSON `#reglages` (adresse de
-// l'espace, clé de page, boîte) et les fonctions classiques `son`, `dosOk`,
-// `armePave(rendu)`, `dosFeuille`, `dosRideau`, `dosLeve` (anime.js, tirées de la page servie).
-// MAQUETTE 3 / n°662 : le rideau « Code validé » entre dans la MÊME tâche que
-// l'acceptation du code (`rendu`) ; VERROU au seul point où la liste devient visible
-// (`montre`) : un code tout juste accepté sans rideau en reçoit un AVANT la liste ;
-// `pose` le libère une fois la page posée dessous. États propres (supprimé, expiré,
-// bloqué, ordinateur muet) en feuille, « Reconnexion… » qui réessaie seule (aiguille.js).
+// LA PAGE EN LIGNE, SON DÉROULÉ : lien, code, index, liste (dossiers compris), téléchargement, PC
+// éteint compris, dans le navigateur du receveur, sans compte. n°535 aiguille.js ; n°548 le code ne
+// passe QUE par garde.js ; n°575 genres.js (VERROU), minis_ici.js (GARDE-FOU). n°662 : rideau « Code
+// validé » dans la MÊME tâche que le code accepté (VERROU dans `montre`, libéré par `pose`) ; l.14 :
+// du code à la liste, la comète et sa phrase (dosAttente, emplacements, fondu), VERROU dans `pose`
+// (aucun écran sans carte, feuille ni comète pendant un chargement) ; l.16 : `pose` remonte en haut.
+// CONSOMME : noyau, vue, garde, minis, minis_ici, genres, voir, charge, aiguille, signale, voie, sw.js,
+// `#reglages`, et anime.js (son, dosOk, armePave, dosFeuille, dosRideau, dosLeve, dosAttente…, dosHaut).
 
 import * as W from "./voie.js";
 import * as N from "./noyau.js";
@@ -33,21 +19,23 @@ import { normalise } from "./genres.js";
 import { complete } from "./minis_ici.js"; import { erreur as signale } from "./signale.js";   // n°662 livrable 8
 
 const R = JSON.parse(document.getElementById("reglages").textContent);
-const main = document.querySelector("main");
-const corps = main.querySelector(".corps");
+const main = document.querySelector("main"), corps = main.querySelector(".corps");
 let partage = null;                 // {k, index, l} : montré seulement avec sa preuve (garde.js)
 let dossier = "", idx = "";          // idx : l'index du lien lu (signalements, n°662)
-let minis = new Map();
-let paquetLu = false;               // le paquet du dépôt connu : le navigateur fait le reste
+let minis = new Map(), paquetLu = false;   // paquetLu : le paquet du dépôt connu : le navigateur fait le reste
 const ATTENTE_MINIS = 4000;
 
 const url = (id) => `${R.api}/drive/v3/files/${encodeURIComponent(id)}?alt=media&key=${R.cle}`;
 
 function pose(html, classe) {
+  if (dosEnCours() && !/carte-t|feuille|data-pave|comete/.test(html))   // VERROU n°662 l.14
+    return console.warn("[verrou n°14] écran sans indicateur refusé pendant le chargement");
+  if (/class="feuille|data-pave/.test(html)) dosAttenteFin();
   sortVoir();
   main.className = classe || "t-page";
   corps.innerHTML = html;
   dosLeve();                                   // n°662 : la page est dessous, le rideau peut partir
+  dosHaut();                                   // n°662 l.16 : en haut, garde-fou armé
   corps.querySelectorAll(".reessayer").forEach((b) => b.addEventListener("click", () => {
     son("frappe");
     A.oublieJournal();
@@ -99,7 +87,7 @@ async function parBoite(m) {
 }
 
 async function debut() {
-  arret();
+  arret(); dosAttenteFin();
   partage = null;
   G.purge();
   const b = /^#b\.([A-Za-z0-9_-]{20,64})\.([A-Za-z0-9_-]{43})$/.exec(location.hash);
@@ -149,10 +137,14 @@ function ouvreValide(l, ouvert) {
   try { sessionStorage.setItem("dos-code", "1"); } catch { /* sans stockage */ }
   valide = true;
   dosRideau("dos-valide", V.G.rideau);         // n°662 : même tâche que l'acceptation
+  dosAttente("Ouverture des fichiers…");       // n°662 l.14 : la comète du rideau dit ce qui charge
   ouvre(l, ouvert);
 }
 
-async function ouvre(l, { k, index }) {
+// n°662 l.14 : une ouverture qui échoue dit pourquoi et offre « Réessayer » (jamais l'écran figé).
+const ouvre = (l, ouvert) => ouvreDedans(l, ouvert).catch((e) => { A.note("ouverture : " + e); etat("reseau", true); });
+
+async function ouvreDedans(l, { k, index }) {
   if (index.expire && index.expire <= Date.now() / 1000) return etat("expire");
   // Un dossier partagé s'ouvre DEDANS, comme sur la page servie par le PC.
   const pre = index.nom + "/";
@@ -162,9 +154,14 @@ async function ouvre(l, { k, index }) {
   partage = { l, k, index };
   frappe("v");
   dossier = "";
+  const tous = index.elements;
+  if (valide && !(tous.length === 1 && !tous[0].p.includes("/"))) {   // n°662 l.14 : les emplacements
+    rideauSur(); pose(V.liste(index, "", contenu("").map(() => V.G.squelette), 0), "t-page liste");
+    dosSquelette(corps, "Préparation des aperçus…");
+  }
   // Les miniatures avant la liste (rien ne saute) ; trop lentes : elles suivent.
   paquetLu = false;
-  const attendues = M.charge(partage, url).then((m) => { paquetLu = true; return m; });
+  const attendues = M.charge(partage, url).then((m) => { paquetLu = true; return m; }, () => new Map());
   minis = await Promise.race([attendues, new Promise((ok) => setTimeout(() => ok(null), ATTENTE_MINIS))])
     || new Map();
   if (!valide && dosPremiere()) dosRideau("dos-intro", V.G.rideau);   // même tâche que la liste
@@ -180,15 +177,17 @@ async function ouvre(l, { k, index }) {
 // GARDE-FOU n°575 : ce que le paquet n'a pas apporté, le navigateur le fait.
 const ici = () => { if (paquetLu && G.prouve(partage)) complete(corps, partage, url, minis, G.prouve); };
 
-const contenu = (chemin) => N.contenu(partage.index.elements, chemin);
-const sous = (chemin) => N.sous(partage.index.elements, chemin);
+const contenu = (chemin) => N.contenu(partage.index.elements, chemin), sous = (chemin) => N.sous(partage.index.elements, chemin);
+// VERROU n°662 : un code accepté sans rideau en reçoit un AVANT tout contenu ouvert (emplacements, liste).
+function rideauSur() {
+  if (valide && !document.documentElement.classList.contains("dos-valide")) {
+    console.warn("[garde n°662] code accepté sans rideau : posé avant la liste"); dosRideau("dos-valide", V.G.rideau);
+  }
+}
 
 function montre() {
   if (!G.prouve(partage)) return G.purge("liste demandée sans preuve");   // VERROU n°548
-  if (valide && !document.documentElement.classList.contains("dos-valide")) {      // VERROU n°662
-    console.warn("[garde n°662] code accepté sans rideau : posé avant la liste");
-    dosRideau("dos-valide", V.G.rideau);
-  }
+  rideauSur();
   valide = false;
   const { index } = partage, tous = index.elements;
   if (tous.length === 1 && !tous[0].p.includes("/")) {
@@ -197,6 +196,7 @@ function montre() {
     const ici = contenu(dossier), octets = (dossier ? sous(dossier) : tous).reduce((s, el) => s + el.t, 0);
     pose(V.liste(index, dossier, ici.map((el) => V.ligne(el, minis.get(el.n))), octets), "t-page liste");
   }
+  if (dosEnCours()) { corps.querySelector("form")?.classList.add("fondu"); dosAttenteLeve(); }   // l.14 : fin au rideau parti
   corps.querySelectorAll("a[data-d]").forEach((a) => a.addEventListener("click", (e) => {
     e.preventDefault();
     dossier = a.dataset.d;

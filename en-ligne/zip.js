@@ -5,7 +5,16 @@
 // construit pendant qu'il déchiffre. n°548 (Evan : « plusieurs fichiers en un
 // seul envoi ») : au-delà de 4 Go ou 65 535 fichiers l'archive passe en ZIP64,
 // jamais plus un téléchargement par fichier.
-// OFFRE : zip64, zipTaille, zipFlux.
+// n°15 (09/12/2026, Evan : « Télécharger tout », 112 fichiers ⇒ « Échec de 1 téléchargement ») :
+// CAUSE : un seul flux pour toute l'archive ; un refus (403, 429, coupure) sur UN fichier
+// levait l'erreur du flux entier, sans nouvel essai.
+// VERROU (`un`) : un fichier ne peut faire échouer que LUI : 4 essais (attente exponentielle
+// avec part aléatoire, « Retry-After » respecté pour 429 et 403 de quota), un essai repris
+// après coupure saute les octets déjà écrits ; un échec définitif n'entre pas dans le
+// répertoire central, l'archive se termine avec les autres et `A-LIRE-fichiers-manquants.txt`
+// qui les nomme. Seule une archive dont AUCUN fichier n'arrive échoue (raison du dernier).
+// Les ratés : `o.rate(manquants)` et `flux.manquants` ({i rang, nom, statut HTTP, raison}).
+// OFFRE : zip64, zipTaille, zipFlux, ALIRE, pause, ditRate.
 
 const LIMITE = 0xffffffff;
 const TABLE = (() => {
@@ -66,54 +75,125 @@ function entete(sig, champs) {
   return b;
 }
 
-// entrees : [{nom, taille, date, flux: () => Promise<ReadableStream>}] ;
-// chaque flux doit rendre exactement `taille` octets (sinon l'archive échoue).
-export function zipFlux(entrees, force = false) {
+export const ALIRE = "A-LIRE-fichiers-manquants.txt";
+const ESSAIS = 4, BASE = 1000, PLAFOND = 60000;
+const DITS = { bloque_google: "accès limité par le stockage en ligne", bloque: "stockage en ligne saturé",
+  introuvable: "fichier retiré", corrompu: "fichier arrivé abîmé", reseau: "connexion coupée" };
+// Pourquoi un fichier manque, en clair (À LIRE et bilan de la page : une seule source).
+export const ditRate = (m) => (m.statut === 403 && m.raison === "reseau" ? "accès refusé par le stockage en ligne"
+  : DITS[m.raison] || DITS.reseau);
+const dort = (ms) => new Promise((ok) => setTimeout(ok, ms));
+const zfaute = (raison, quoi) => Object.assign(new Error(quoi), { raison });
+const normalise = (x) => (typeof x === "string" ? { raison: x }
+  : { raison: (x && x.raison) || "reseau", statut: x && x.statut, apres: x && x.apres });
+
+// L'attente avant l'essai k+1 : « Retry-After » s'il est dit (429, quota), sinon exponentielle.
+export function pause(err, k, base = BASE, alea = Math.random) {
+  if (err.apres > 0 && (err.statut === 429 || err.raison === "bloque")) return Math.min(err.apres, PLAFOND);
+  return Math.min(PLAFOND, base * 2 ** (k - 1) + Math.floor(alea() * base));
+}
+
+function texteALire(manquants) {
+  const n = manquants.length;
+  return `Fichiers manquants dans cette archive\n\n${n} fichier${n > 1 ? "s n'ont" : " n'a"} pas pu être ` +
+    `téléchargé${n > 1 ? "s" : ""} :\n` + manquants.map((m) => `  • ${m.nom} (élément ${m.i}` +
+    `${m.statut ? ", HTTP " + m.statut : ""} : ${ditRate(m)})`).join("\n") +
+    `\n\nRevenez sur la page du partage et touchez « Réessayer » : seuls ces fichiers repartent.\n`;
+}
+
+// entrees : [{nom, taille, date, flux: () => Promise<ReadableStream>}] ; chaque flux doit
+// rendre exactement `taille` octets. o : {essais, base, alea, attend, rate} (banc : injectés).
+export function zipFlux(entrees, force = false, o = {}) {
   const z = zip64(entrees, force), PLEIN = 0xffffffff, version = z ? 45 : 20;
-  const central = [];
-  let i = 0, pos = 0;
-  return new ReadableStream({
-    async pull(sortie) {
-      if (i === entrees.length) {
-        const debut = pos, nb = central.length;
-        let taille = 0;
-        for (const c of central) { sortie.enqueue(c); taille += c.length; }
-        if (z) {
-          sortie.enqueue(entete(0x06064b50, [[4], [8, 44], [2, 45], [2, 45], [4, 0], [4, 0],
-            [8, nb], [8, nb], [8, taille], [8, debut]]));
-          sortie.enqueue(entete(0x07064b50, [[4], [4, 0], [8, debut + taille], [4, 1]]));
-        }
-        sortie.enqueue(entete(0x06054b50, [[4], [2, 0], [2, 0], [2, z ? 0xffff : nb],
-          [2, z ? 0xffff : nb], [4, z ? PLEIN : taille], [4, z ? PLEIN : debut], [2, 0]]));
-        sortie.close();
-        i++;
-        return;
-      }
-      const e = entrees[i++], nom = nomOctets(e.nom), [heure, jour] = dos(e.date);
+  const essais = o.essais || ESSAIS, base = o.base ?? BASE, alea = o.alea || Math.random;
+  const attend = o.attend || dort, central = [], manquants = [];
+  let i = 0, pos = 0, fin = false;
+
+  // Une entrée : en-tête local posé au premier octet, données, descripteur, fiche centrale.
+  async function un(sortie, e, rang) {
+    const nom = nomOctets(e.nom), [heure, jour] = dos(e.date);
+    let c = 0, n = 0, ici = -1, err = null;
+    const pose = () => {
+      if (ici >= 0) return;
       const local = entete(0x04034b50, [[4], [2, version], [2, 0x0808], [2, 0], [2, heure], [2, jour],
         [4, 0], [4, z ? PLEIN : e.taille], [4, z ? PLEIN : e.taille], [2, nom.length], [2, z ? 20 : 0],
         [nom.length, nom], ...(z ? [[2, 1], [2, 16], [8, e.taille], [8, e.taille]] : [])]);
-      const ici = pos;
+      ici = pos;
       sortie.enqueue(local);
       pos += local.length;
-      let c = 0, n = 0;
-      const lecteur = (await e.flux()).getReader();
-      for (;;) {
-        const { done, value } = await lecteur.read();
-        if (done) break;
-        c = crc(c, value);
-        n += value.length;
-        sortie.enqueue(value);
+    };
+    for (let k = 1; k <= essais; k++) {
+      let lecteur = null;
+      try {
+        lecteur = (await e.flux()).getReader();
+        let lu = 0;
+        for (;;) {
+          const { done, value } = await lecteur.read();
+          if (done) break;
+          const debut = lu;
+          lu += value.length;
+          if (lu <= n) continue;                       // déjà écrit par un essai d'avant
+          const v = debut < n ? value.subarray(n - debut) : value;
+          if (n + v.length > e.taille) throw zfaute("corrompu", "taille");
+          pose();
+          c = crc(c, v);
+          n += v.length;
+          pos += v.length;
+          sortie.enqueue(v);
+        }
+        if (n !== e.taille) throw zfaute("corrompu", "taille");
+        pose();
+        const fin = entete(0x08074b50, z ? [[4], [4, c], [8, n], [8, n]] : [[4], [4, c], [4, n], [4, n]]);
+        sortie.enqueue(fin);
+        pos += fin.length;
+        central.push(entete(0x02014b50, [[4], [2, version], [2, version], [2, 0x0808], [2, 0], [2, heure],
+          [2, jour], [4, c], [4, z ? PLEIN : n], [4, z ? PLEIN : n], [2, nom.length], [2, z ? 28 : 0],
+          [2, 0], [2, 0], [2, 0], [4, 0], [4, z ? PLEIN : ici], [nom.length, nom],
+          ...(z ? [[2, 1], [2, 24], [8, n], [8, n], [8, ici]] : [])]));
+        return;
+      } catch (x) {
+        if (lecteur) lecteur.cancel().catch(() => {});
+        err = normalise(x);
+        if (err.raison === "introuvable" || k === essais) break;
+        await attend(pause(err, k, base, alea));
       }
-      if (n !== e.taille) throw new Error("taille");
-      pos += n;
-      const fin = entete(0x08074b50, z ? [[4], [4, c], [8, n], [8, n]] : [[4], [4, c], [4, n], [4, n]]);
-      sortie.enqueue(fin);
-      pos += fin.length;
-      central.push(entete(0x02014b50, [[4], [2, version], [2, version], [2, 0x0808], [2, 0], [2, heure],
-        [2, jour], [4, c], [4, z ? PLEIN : n], [4, z ? PLEIN : n], [2, nom.length], [2, z ? 28 : 0],
-        [2, 0], [2, 0], [2, 0], [4, 0], [4, z ? PLEIN : ici], [nom.length, nom],
-        ...(z ? [[2, 1], [2, 24], [8, n], [8, n], [8, ici]] : [])]));
+    }
+    manquants.push({ i: rang + 1, nom: e.nom, statut: err.statut || 0, raison: err.raison });
+  }
+
+  function termine(sortie) {
+    const debut = pos, nb = central.length;
+    let taille = 0;
+    for (const c of central) { sortie.enqueue(c); taille += c.length; }
+    if (z) {
+      sortie.enqueue(entete(0x06064b50, [[4], [8, 44], [2, 45], [2, 45], [4, 0], [4, 0],
+        [8, nb], [8, nb], [8, taille], [8, debut]]));
+      sortie.enqueue(entete(0x07064b50, [[4], [4, 0], [8, debut + taille], [4, 1]]));
+    }
+    sortie.enqueue(entete(0x06054b50, [[4], [2, 0], [2, 0], [2, z ? 0xffff : nb],
+      [2, z ? 0xffff : nb], [4, z ? PLEIN : taille], [4, z ? PLEIN : debut], [2, 0]]));
+    sortie.close();
+  }
+
+  const flux = new ReadableStream({
+    async pull(sortie) {
+      if (fin) return;
+      while (i < entrees.length) {                  // un raté n'écrit rien : le suivant tout de suite
+        const avant = pos;
+        await un(sortie, entrees[i], i++);
+        if (pos > avant) return;
+      }
+      fin = true;
+      if (o.rate) o.rate(manquants.slice());
+      if (manquants.length && manquants.length === entrees.length)
+        throw zfaute(manquants[manquants.length - 1].raison, "aucun fichier");
+      if (manquants.length) {
+        const octets = new TextEncoder().encode(texteALire(manquants));
+        await un(sortie, { nom: ALIRE, taille: octets.length, date: Date.now() / 1000,
+          flux: async () => new Blob([octets]).stream() }, -1);
+      }
+      termine(sortie);
     },
   });
+  return Object.assign(flux, { manquants });
 }

@@ -10,10 +10,15 @@
 // fondue dans `.grille` : chaque `li` reste une carte), carte « au total », pavé et
 // états dans la FEUILLE de la page servie, sur des cartes fausses floues.
 // OFFRE : tuile, image, tete, liste, ligne, accueil, pave, etat, message, refus,
-// restant, date, esc.
-// CONSOMME : lisible (noyau.js), le JSON `#gabarits` de la page.
+// restant, date, esc, phraseAttente, texteDe.
+// n°17 : « Reconnexion… » dit la VRAIE raison selon la voie (`phraseAttente`, seule à
+// choisir) ; VERROU dans `etat` : sur la voie en ligne, aucune phrase de l'ordinateur ne
+// passe ; heure du prochain essai, compte à rebours et numéro d'essai viennent de l'état de
+// la reconnexion (aiguille.js, dont le garde-fou les recale chaque seconde).
+// CONSOMME : lisible (noyau.js), voie, etatReprise, heure, journal (aiguille.js), `#gabarits`.
 
 import { PHRASES, lisible } from "./noyau.js";
+import * as A from "./aiguille.js";
 
 export const G = JSON.parse(document.getElementById("gabarits").textContent);
 const FLECHE = G.fleche;
@@ -131,17 +136,45 @@ export function pave(n, refuse) {
   return fond("Fichiers partagés", feuille(h));
 }
 
+// n°17 : LA phrase d'attente, choisie par la voie et la raison (une seule fonction).
+const ATTENTES = { pc: "L'ordinateur qui partage ne répond pas encore.",
+  bloque_google: "Le stockage en ligne limite les accès depuis cette connexion.",
+  en_ligne: "Le stockage en ligne ne répond pas pour l'instant." };
+export function phraseAttente(v, raison) {
+  if (v === "pc") return ATTENTES.pc;
+  return raison === "bloque_google" ? ATTENTES.bloque_google : ATTENTES.en_ligne;
+}
+
+// Le texte de « Reconnexion… » (HTML échappé, `data-*` relus par le garde-fou d'aiguille.js).
+function attente(plus) {
+  const e = A.etatReprise() || { n: Number((/(\d+)/.exec(plus) || [])[1]) || 0, enCours: true, voie: A.voie() };
+  let p = phraseAttente(e.voie, e.raison);
+  if (e.voie !== "pc" && /ordinateur/i.test(p)) {                  // VERROU n°17
+    console.warn("[garde n°17] phrase de l'ordinateur refusée sur la voie en ligne");
+    p = e.raison === "bloque_google" ? ATTENTES.bloque_google : ATTENTES.en_ligne;
+  }
+  const suite = e.enCours ? "Nouvel essai en cours."
+    : `Nouvel essai à <span data-heure>${A.heure(e.prochain)}</span>, dans <span data-reste>${Math.ceil(e.delai / 1000)}</span> s.`;
+  return `<p data-reprise>${esc(p)} ${suite} Essai <span data-essai>${e.n}</span>.</p>`;
+}
+
+// Titre et phrase d'une raison (n°17 : accès limité, fichier abîmé ont les leurs).
+const TITRES = { bloque_google: "Accès limité", corrompu: "Fichier abîmé" };
+export const texteDe = (cle, repli = G.textes.reseau) => G.textes[cle] ||
+  (PHRASES[cle] ? [TITRES[cle] || "Partage indisponible", PHRASES[cle]] : repli);
+
 // Un état (supprimé, expiré, bloqué, ordinateur muet…) : rond, titre, phrase, geste, journal.
 export function etat(cle, journal = [], geste = "", plus = "") {
-  const [titre, texte] = G.textes[cle] || (PHRASES[cle] ? ["Partage indisponible", PHRASES[cle]]
-    : G.textes.supprime);
+  const [titre, texte] = texteDe(cle, G.textes.supprime);
   const ic = G.icone_de[cle] || "err", rond = ic === "tourne" ? `<div class="rond tourne" aria-hidden="true"></div>`
     : `<div class="rond ${G.genres_rond[ic] || "err"}" aria-hidden="true">${G.icones[ic] || G.icones.err}</div>`;
   const encore = geste || (["bloque", "reseau", "eteint", "arrete"].includes(cle)
     ? `<button type="button" class="bt p reessayer">Réessayer</button>` : "");
+  if (cle === "attente" && !journal.length) journal = A.journal();
   const det = journal.length ? `<details class="details"><summary>Détails</summary><pre>${esc(journal.join("\n"))}</pre></details>` : "";
+  const corps = cle === "attente" ? attente(plus) : `<p>${esc(texte + plus)}</p>`;
   return fond("Fichiers partagés", feuille(`<div class="centre">${rond}<h2>${esc(titre)}</h2>` +
-    `<p>${esc(texte + plus)}</p>${encore}${det}</div>`, true));
+    `${corps}${encore}${det}</div>`, true));
 }
 export const message = (cle, journal) => etat(cle, journal);
 

@@ -6,7 +6,15 @@
 // (prouvé par `banc-nuage --page`, qui déchiffre sous node des fichiers
 // chiffrés par Python). Module sans dépendance : page, service worker et banc.
 // OFFRE : lien, cle, cleElement, ouvreJson, ouvreIndex, dechiffreur, raison, lisible,
-// contenu (ce qu'un dossier montre : sous-dossiers puis fichiers), sous (tout ce qu'il contient).
+// contenu (ce qu'un dossier montre : sous-dossiers puis fichiers), sous (tout ce qu'il contient),
+// faute, apres, lit, DELAI_REPONSE.
+// n°17 (09/12/2026, Evan : un JPG cliqué, rien 20 s puis « l'ordinateur ne répond pas ») :
+// CAUSE : le stockage en ligne renvoie un 403 en text/html (« Sorry… », blocage anti-trafic)
+// que `raison` classait « reseau » ; aucune réponse attendue n'était bornée. `raison` est la
+// SEULE fonction qui classe une réponse : ce 403 devient `bloque_google` ; `lit` borne
+// l'attente d'une réponse (`DELAI_REPONSE`) et note statut HTTP + type de contenu.
+// n°15 : un déchiffrement ou une taille fausse lève `faute("corrompu")`, jamais une erreur
+// muette (classée « reseau » avant).
 
 const sub = globalThis.crypto.subtle;
 const txt = new TextEncoder();
@@ -75,17 +83,26 @@ function nonce(i) {
 
 // Flux d'octets chiffrés → flux du clair. Un bloc n'est déchiffré qu'une fois
 // le suivant commencé (le DERNIER porte "f") : un fichier tronqué échoue.
+// Une erreur qui porte sa raison (le service worker et l'archive la lisent).
+function faute(raison, quoi = raison) {
+  return Object.assign(new Error(quoi), { raison });
+}
+
 function dechiffreur(cleAes) {
   let tampon = new Uint8Array(0), m = 0, i = 0;
   const colle = (a, b) => { const c = new Uint8Array(a.length + b.length); c.set(a); c.set(b, a.length); return c; };
-  const bloc = async (octets, dernier) => new Uint8Array(await sub.decrypt({ name: "AES-GCM",
-    iv: nonce(i++), additionalData: txt.encode(dernier ? "f" : "m") }, cleAes, octets));
+  const bloc = async (octets, dernier) => {
+    try {
+      return new Uint8Array(await sub.decrypt({ name: "AES-GCM",
+        iv: nonce(i++), additionalData: txt.encode(dernier ? "f" : "m") }, cleAes, octets));
+    } catch { throw faute("corrompu", "dechiffrement"); }
+  };
   return new TransformStream({
     async transform(morceau, sortie) {
       tampon = colle(tampon, new Uint8Array(morceau));
       if (!m) {
         if (tampon.length < 8) return;
-        if (ENTETE.some((v, j) => tampon[j] !== v)) throw new Error("entete");
+        if (ENTETE.some((v, j) => tampon[j] !== v)) throw faute("corrompu", "entete");
         m = new DataView(tampon.buffer, tampon.byteOffset).getUint32(4) + 16;
         tampon = tampon.slice(8);
       }
@@ -95,7 +112,7 @@ function dechiffreur(cleAes) {
       }
     },
     async flush(sortie) {
-      if (!m || !tampon.length) throw new Error("tronque");
+      if (!m || !tampon.length) throw faute("corrompu", "tronque");
       sortie.enqueue(await bloc(tampon, true));
     },
   });
@@ -103,10 +120,13 @@ function dechiffreur(cleAes) {
 
 // Réponse de l'espace en ligne → raison lisible (le receveur ne voit jamais
 // le nom du service, seulement ce qui se passe et quoi faire).
-function raison(statut, corps) {
+// n°17 : un 403 en page HTML, ou dont le corps dit « Sorry », est le blocage anti-trafic du
+// stockage en ligne pour CETTE connexion (`bloque_google`) : il se réessaie seul, plus tard.
+function raison(statut, corps, type = "") {
   const c = String(corps || "");
   if (statut === 403 && /downloadQuotaExceeded|rateLimitExceeded|userRateLimitExceeded/.test(c))
     return "bloque";
+  if (statut === 403 && (/text\/html/i.test(String(type || "")) || /Sorry/.test(c))) return "bloque_google";
   if (statut === 404) return "introuvable";
   if (statut === 429 || statut >= 500) return "bloque";
   return "reseau";
@@ -116,11 +136,47 @@ const PHRASES = {
   bloque: "Ce partage a été très téléchargé et son espace le freine un moment. Réessayez plus tard.",
   introuvable: "Ce partage n'existe plus : il a pris fin ou a été retiré.",
   reseau: "La connexion a été coupée. Réessayez.",
+  bloque_google: "Le stockage en ligne limite les accès depuis cette connexion. Réessayez dans un moment.",
+  corrompu: "Ce fichier est arrivé abîmé. Réessayez.",
   code: "Ce code ne correspond pas.",
   lien: "Ce lien est incomplet : recopiez-le en entier.",
   expire: "Ce partage a pris fin.",
   eteint: "L'ordinateur qui partage est éteint ou hors ligne : ce lien remarchera dès qu'il sera rallumé. Nouvel essai automatique.",
 };
+
+// Le délai d'un « Retry-After » (secondes ou date), en ms ; 0 s'il n'y en a pas.
+function apres(r, maintenant = Date.now()) {
+  const v = r && r.headers && r.headers.get("Retry-After");
+  if (!v) return 0;
+  const s = /^\d+$/.test(v.trim()) ? Number(v) * 1000 : Date.parse(v) - maintenant;
+  return Number.isFinite(s) && s > 0 ? Math.min(s, 3600000) : 0;
+}
+
+// VERROU n°17 : aucune réponse n'est attendue sans fin. Rend les octets ; lève la raison
+// (`raison`) après avoir noté « HTTP <statut> <type> » ; une réponse qui ne vient pas en
+// `delai` ms (son corps en 5 × `delai`) est « reseau » (délai dépassé).
+const DELAI_REPONSE = 12000;
+async function lit(adresse, note = () => {}, delai = DELAI_REPONSE) {
+  const arret = new AbortController();
+  let t = setTimeout(() => arret.abort(), delai), r;
+  try { r = await fetch(adresse, { credentials: "omit", cache: "no-store", signal: arret.signal }); }
+  catch { clearTimeout(t); note(arret.signal.aborted ? `pas de réponse en ${delai / 1000} s` : "connexion refusée"); throw "reseau"; }
+  clearTimeout(t);
+  t = setTimeout(() => arret.abort(), 5 * delai);             // le corps : borné lui aussi
+  try {
+    if (!r.ok) {
+      const type = (r.headers.get("Content-Type") || "?").split(";")[0];
+      const q = raison(r.status, await r.text().catch(() => ""), type);
+      note(`HTTP ${r.status} ${type} (${q})`);
+      throw q;
+    }
+    return new Uint8Array(await r.arrayBuffer());
+  } catch (e) {
+    if (typeof e === "string") throw e;
+    note(arret.signal.aborted ? `réponse coupée après ${delai / 1000} s` : "réponse coupée");
+    throw "reseau";
+  } finally { clearTimeout(t); }
+}
 
 function lisible(o) {
   const u = ["o", "Ko", "Mo", "Go", "To"];          // comme `depot.lisible`
@@ -158,7 +214,16 @@ function sous(elements, chemin) {
 // construit pendant qu'il déchiffre. n°548 (Evan : « plusieurs fichiers en un
 // seul envoi ») : au-delà de 4 Go ou 65 535 fichiers l'archive passe en ZIP64,
 // jamais plus un téléchargement par fichier.
-// OFFRE : zip64, zipTaille, zipFlux.
+// n°15 (09/12/2026, Evan : « Télécharger tout », 112 fichiers ⇒ « Échec de 1 téléchargement ») :
+// CAUSE : un seul flux pour toute l'archive ; un refus (403, 429, coupure) sur UN fichier
+// levait l'erreur du flux entier, sans nouvel essai.
+// VERROU (`un`) : un fichier ne peut faire échouer que LUI : 4 essais (attente exponentielle
+// avec part aléatoire, « Retry-After » respecté pour 429 et 403 de quota), un essai repris
+// après coupure saute les octets déjà écrits ; un échec définitif n'entre pas dans le
+// répertoire central, l'archive se termine avec les autres et `A-LIRE-fichiers-manquants.txt`
+// qui les nomme. Seule une archive dont AUCUN fichier n'arrive échoue (raison du dernier).
+// Les ratés : `o.rate(manquants)` et `flux.manquants` ({i rang, nom, statut HTTP, raison}).
+// OFFRE : zip64, zipTaille, zipFlux, ALIRE, pause, ditRate.
 
 const LIMITE = 0xffffffff;
 const TABLE = (() => {
@@ -219,56 +284,127 @@ function entete(sig, champs) {
   return b;
 }
 
-// entrees : [{nom, taille, date, flux: () => Promise<ReadableStream>}] ;
-// chaque flux doit rendre exactement `taille` octets (sinon l'archive échoue).
-function zipFlux(entrees, force = false) {
+const ALIRE = "A-LIRE-fichiers-manquants.txt";
+const ESSAIS = 4, BASE = 1000, PLAFOND = 60000;
+const DITS = { bloque_google: "accès limité par le stockage en ligne", bloque: "stockage en ligne saturé",
+  introuvable: "fichier retiré", corrompu: "fichier arrivé abîmé", reseau: "connexion coupée" };
+// Pourquoi un fichier manque, en clair (À LIRE et bilan de la page : une seule source).
+const ditRate = (m) => (m.statut === 403 && m.raison === "reseau" ? "accès refusé par le stockage en ligne"
+  : DITS[m.raison] || DITS.reseau);
+const dort = (ms) => new Promise((ok) => setTimeout(ok, ms));
+const zfaute = (raison, quoi) => Object.assign(new Error(quoi), { raison });
+const normalise = (x) => (typeof x === "string" ? { raison: x }
+  : { raison: (x && x.raison) || "reseau", statut: x && x.statut, apres: x && x.apres });
+
+// L'attente avant l'essai k+1 : « Retry-After » s'il est dit (429, quota), sinon exponentielle.
+function pause(err, k, base = BASE, alea = Math.random) {
+  if (err.apres > 0 && (err.statut === 429 || err.raison === "bloque")) return Math.min(err.apres, PLAFOND);
+  return Math.min(PLAFOND, base * 2 ** (k - 1) + Math.floor(alea() * base));
+}
+
+function texteALire(manquants) {
+  const n = manquants.length;
+  return `Fichiers manquants dans cette archive\n\n${n} fichier${n > 1 ? "s n'ont" : " n'a"} pas pu être ` +
+    `téléchargé${n > 1 ? "s" : ""} :\n` + manquants.map((m) => `  • ${m.nom} (élément ${m.i}` +
+    `${m.statut ? ", HTTP " + m.statut : ""} : ${ditRate(m)})`).join("\n") +
+    `\n\nRevenez sur la page du partage et touchez « Réessayer » : seuls ces fichiers repartent.\n`;
+}
+
+// entrees : [{nom, taille, date, flux: () => Promise<ReadableStream>}] ; chaque flux doit
+// rendre exactement `taille` octets. o : {essais, base, alea, attend, rate} (banc : injectés).
+function zipFlux(entrees, force = false, o = {}) {
   const z = zip64(entrees, force), PLEIN = 0xffffffff, version = z ? 45 : 20;
-  const central = [];
-  let i = 0, pos = 0;
-  return new ReadableStream({
-    async pull(sortie) {
-      if (i === entrees.length) {
-        const debut = pos, nb = central.length;
-        let taille = 0;
-        for (const c of central) { sortie.enqueue(c); taille += c.length; }
-        if (z) {
-          sortie.enqueue(entete(0x06064b50, [[4], [8, 44], [2, 45], [2, 45], [4, 0], [4, 0],
-            [8, nb], [8, nb], [8, taille], [8, debut]]));
-          sortie.enqueue(entete(0x07064b50, [[4], [4, 0], [8, debut + taille], [4, 1]]));
-        }
-        sortie.enqueue(entete(0x06054b50, [[4], [2, 0], [2, 0], [2, z ? 0xffff : nb],
-          [2, z ? 0xffff : nb], [4, z ? PLEIN : taille], [4, z ? PLEIN : debut], [2, 0]]));
-        sortie.close();
-        i++;
-        return;
-      }
-      const e = entrees[i++], nom = nomOctets(e.nom), [heure, jour] = dos(e.date);
+  const essais = o.essais || ESSAIS, base = o.base ?? BASE, alea = o.alea || Math.random;
+  const attend = o.attend || dort, central = [], manquants = [];
+  let i = 0, pos = 0, fin = false;
+
+  // Une entrée : en-tête local posé au premier octet, données, descripteur, fiche centrale.
+  async function un(sortie, e, rang) {
+    const nom = nomOctets(e.nom), [heure, jour] = dos(e.date);
+    let c = 0, n = 0, ici = -1, err = null;
+    const pose = () => {
+      if (ici >= 0) return;
       const local = entete(0x04034b50, [[4], [2, version], [2, 0x0808], [2, 0], [2, heure], [2, jour],
         [4, 0], [4, z ? PLEIN : e.taille], [4, z ? PLEIN : e.taille], [2, nom.length], [2, z ? 20 : 0],
         [nom.length, nom], ...(z ? [[2, 1], [2, 16], [8, e.taille], [8, e.taille]] : [])]);
-      const ici = pos;
+      ici = pos;
       sortie.enqueue(local);
       pos += local.length;
-      let c = 0, n = 0;
-      const lecteur = (await e.flux()).getReader();
-      for (;;) {
-        const { done, value } = await lecteur.read();
-        if (done) break;
-        c = crc(c, value);
-        n += value.length;
-        sortie.enqueue(value);
+    };
+    for (let k = 1; k <= essais; k++) {
+      let lecteur = null;
+      try {
+        lecteur = (await e.flux()).getReader();
+        let lu = 0;
+        for (;;) {
+          const { done, value } = await lecteur.read();
+          if (done) break;
+          const debut = lu;
+          lu += value.length;
+          if (lu <= n) continue;                       // déjà écrit par un essai d'avant
+          const v = debut < n ? value.subarray(n - debut) : value;
+          if (n + v.length > e.taille) throw zfaute("corrompu", "taille");
+          pose();
+          c = crc(c, v);
+          n += v.length;
+          pos += v.length;
+          sortie.enqueue(v);
+        }
+        if (n !== e.taille) throw zfaute("corrompu", "taille");
+        pose();
+        const fin = entete(0x08074b50, z ? [[4], [4, c], [8, n], [8, n]] : [[4], [4, c], [4, n], [4, n]]);
+        sortie.enqueue(fin);
+        pos += fin.length;
+        central.push(entete(0x02014b50, [[4], [2, version], [2, version], [2, 0x0808], [2, 0], [2, heure],
+          [2, jour], [4, c], [4, z ? PLEIN : n], [4, z ? PLEIN : n], [2, nom.length], [2, z ? 28 : 0],
+          [2, 0], [2, 0], [2, 0], [4, 0], [4, z ? PLEIN : ici], [nom.length, nom],
+          ...(z ? [[2, 1], [2, 24], [8, n], [8, n], [8, ici]] : [])]));
+        return;
+      } catch (x) {
+        if (lecteur) lecteur.cancel().catch(() => {});
+        err = normalise(x);
+        if (err.raison === "introuvable" || k === essais) break;
+        await attend(pause(err, k, base, alea));
       }
-      if (n !== e.taille) throw new Error("taille");
-      pos += n;
-      const fin = entete(0x08074b50, z ? [[4], [4, c], [8, n], [8, n]] : [[4], [4, c], [4, n], [4, n]]);
-      sortie.enqueue(fin);
-      pos += fin.length;
-      central.push(entete(0x02014b50, [[4], [2, version], [2, version], [2, 0x0808], [2, 0], [2, heure],
-        [2, jour], [4, c], [4, z ? PLEIN : n], [4, z ? PLEIN : n], [2, nom.length], [2, z ? 28 : 0],
-        [2, 0], [2, 0], [2, 0], [4, 0], [4, z ? PLEIN : ici], [nom.length, nom],
-        ...(z ? [[2, 1], [2, 24], [8, n], [8, n], [8, ici]] : [])]));
+    }
+    manquants.push({ i: rang + 1, nom: e.nom, statut: err.statut || 0, raison: err.raison });
+  }
+
+  function termine(sortie) {
+    const debut = pos, nb = central.length;
+    let taille = 0;
+    for (const c of central) { sortie.enqueue(c); taille += c.length; }
+    if (z) {
+      sortie.enqueue(entete(0x06064b50, [[4], [8, 44], [2, 45], [2, 45], [4, 0], [4, 0],
+        [8, nb], [8, nb], [8, taille], [8, debut]]));
+      sortie.enqueue(entete(0x07064b50, [[4], [4, 0], [8, debut + taille], [4, 1]]));
+    }
+    sortie.enqueue(entete(0x06054b50, [[4], [2, 0], [2, 0], [2, z ? 0xffff : nb],
+      [2, z ? 0xffff : nb], [4, z ? PLEIN : taille], [4, z ? PLEIN : debut], [2, 0]]));
+    sortie.close();
+  }
+
+  const flux = new ReadableStream({
+    async pull(sortie) {
+      if (fin) return;
+      while (i < entrees.length) {                  // un raté n'écrit rien : le suivant tout de suite
+        const avant = pos;
+        await un(sortie, entrees[i], i++);
+        if (pos > avant) return;
+      }
+      fin = true;
+      if (o.rate) o.rate(manquants.slice());
+      if (manquants.length && manquants.length === entrees.length)
+        throw zfaute(manquants[manquants.length - 1].raison, "aucun fichier");
+      if (manquants.length) {
+        const octets = new TextEncoder().encode(texteALire(manquants));
+        await un(sortie, { nom: ALIRE, taille: octets.length, date: Date.now() / 1000,
+          flux: async () => new Blob([octets]).stream() }, -1);
+      }
+      termine(sortie);
     },
   });
+  return Object.assign(flux, { manquants });
 }
 // LE SERVICE WORKER DE LA PAGE EN LIGNE : il rend chaque téléchargement EN FLUX,
 // déchiffré pendant qu'il arrive, comme un vrai fichier du site (nom, taille,
@@ -286,11 +422,17 @@ function zipFlux(entrees, force = false) {
 // n°660 : « recu » dès que le lien `dl/` trouve sa demande, « coupe » si le
 // navigateur abandonne le flux avant 1 Mio (moteur WebKit : 0 octet enregistré) :
 // la page (garde-fou de charge.js) reprend alors par la mémoire.
-// CONSOMME : dechiffreur, raison (noyau.js), zipFlux, zipTaille (zip.js).
+// n°15 : une archive ne fait plus échouer tout le .zip pour UN fichier : chaque fichier
+// a ses essais (zip.js, VERROU), plus de sonde du premier fichier ; l'archive n'annonce
+// plus de taille (un fichier manquant la raccourcit : une taille promise ferait échouer
+// le téléchargement entier) ; « fini » porte `manquants` ({i, statut, raison}, jamais un nom).
+// n°17 : une réponse de l'espace attendue au plus `DELAI_REPONSE` ms, un flux muet 30 s
+// est coupé (« reseau », réessayé) ; la raison porte statut HTTP et « Retry-After ».
+// CONSOMME : dechiffreur, raison, apres, DELAI_REPONSE (noyau.js), zipFlux, zipTaille (zip.js).
 
 const ATTENTE = new Map();
 const ATTENDUS = new Map();          // n°548 : un lien `dl/` cliqué AVANT que sa demande arrive
-const VOIR_S = 600000, PRET_S = 120000, DELAI_DEMANDE = 15000, COUPE_AVANT = 1 << 20;
+const VOIR_S = 600000, PRET_S = 120000, DELAI_DEMANDE = 15000, COUPE_AVANT = 1 << 20, MUET = 30000;
 // Ce qu'une visionneuse reçoit EN LIGNE : liste fermée (jamais HTML ni SVG,
 // rien d'exécutable sur l'origine de la page), le reste part en téléchargement.
 const VUS = /^(image\/(png|jpeg|gif|webp|avif|bmp)|application\/pdf|audio\/[a-z0-9.+-]+|video\/[a-z0-9.+-]+|text\/plain; charset=utf-8)$/;
@@ -336,13 +478,23 @@ async function dit(d, message) {
   if (c) c.postMessage(Object.assign({ id: d.id }, message));
 }
 
-// Le flux clair d'un élément ; lève {raison} si l'espace refuse.
+// Le flux clair d'un élément ; lève {raison, statut, apres} si l'espace refuse.
 async function clair(el) {
-  let r;
-  try { r = await fetch(el.url, { credentials: "omit", cache: "no-store" }); }
+  const arret = new AbortController();
+  let t = setTimeout(() => arret.abort(), DELAI_REPONSE), r;
+  try { r = await fetch(el.url, { credentials: "omit", cache: "no-store", signal: arret.signal }); }
   catch { throw { raison: "reseau" }; }
-  if (!r.ok) throw { raison: raison(r.status, await r.text().catch(() => "")) };
-  return r.body.pipeThrough(dechiffreur(el.cle));
+  finally { clearTimeout(t); }
+  if (!r.ok) {
+    const type = r.headers.get("Content-Type") || "";
+    throw { raison: raison(r.status, await r.text().catch(() => ""), type), statut: r.status, apres: apres(r) };
+  }
+  const veille = new TransformStream({       // un flux muet MUET ms est coupé, puis réessayé
+    start() { t = setTimeout(() => arret.abort(), MUET); },
+    transform(b, s) { clearTimeout(t); t = setTimeout(() => arret.abort(), MUET); s.enqueue(b); },
+    flush() { clearTimeout(t); },
+  });
+  return r.body.pipeThrough(veille).pipeThrough(dechiffreur(el.cle));
 }
 
 function compte(d, flux, total) {
@@ -354,7 +506,7 @@ function compte(d, flux, total) {
       const t = Date.now();
       if (t - dernier > 250) { dernier = t; dit(d, { type: "avance", octets: n, total }); }
     },
-    flush() { dit(d, { type: "fini", octets: n, total }); },
+    flush() { dit(d, { type: "fini", octets: n, total, manquants: d.manquants || [] }); },
   }));
 }
 
@@ -371,8 +523,8 @@ async function sert(d, voir) {
     if (d.zip) {
       const entrees = d.elements.map((el) => ({ nom: el.nom, taille: el.t, date: el.d,
         flux: () => clair(el) }));
-      await clair(d.elements[0]).then((f) => f.cancel());       // l'espace répond-il ?
-      flux = zipFlux(entrees);
+      flux = zipFlux(entrees, false, { rate: (m) => { d.manquants = m.map(({ i, statut, raison: q }) =>
+        ({ i, statut, raison: q })); } });
       taille = zipTaille(entrees);
     } else {
       flux = await clair(d.elements[0]);
@@ -383,13 +535,11 @@ async function sert(d, voir) {
     return new Response(null, { status: 204 });
   }
   const vu = voir && !d.zip && VUS.test(d.mime || "");
-  return new Response(compte(d, surveille(d, flux), taille), { headers: {
-    "Content-Type": vu ? d.mime : "application/octet-stream",
+  const tetes = { "Content-Type": vu ? d.mime : "application/octet-stream",
     "Content-Disposition": vu ? "inline" : nomEntete(d.nom),
-    "Content-Length": String(taille),
-    "Cache-Control": "no-store",
-    "X-Content-Type-Options": "nosniff",
-  } });
+    "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" };
+  if (!d.zip) tetes["Content-Length"] = String(taille);      // n°15 : jamais pour une archive
+  return new Response(compte(d, surveille(d, flux), taille), { headers: tetes });
 }
 
 // Une coupure EN COURS (réseau, blocage, morceau abîmé) : la page le dit avec

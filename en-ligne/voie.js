@@ -13,7 +13,17 @@
 // reçu en 12 s, ou qu'il voit interrompu avant la fin, repart par la mémoire, et
 // la page s'en souvient (`dos-voie`) : un AUTRE navigateur qui contourne le
 // service worker est rattrapé sans être connu d'avance.
-// OFFRE : contourne, flux, retient, decoupe, nomPartie, max, MAX_DEFAUT.
+// n°15 : une archive partielle n'est plus « Échec » : `bilan` dit « 111 sur 112 téléchargés »,
+// note chaque raté au journal « Détails » (élément, HTTP, raison ; le nom reste dans l'archive)
+// et le signale sans nom (signale.js `detail`) ; « Réessayer le fichier manquant » ne relance
+// QUE les ratés (`relance(els)`, fourni par charge.js). Même bilan pour la voie mémoire.
+// OFFRE : contourne, flux, retient, decoupe, nomPartie, max, MAX_DEFAUT, manque, bilan.
+// CONSOMME : note, journal (aiguille.js), erreur, detail (signale.js), ALIRE, ditRate (zip.js),
+// `dosFeuille`, `dosFerme`, `DOSJ` (anime.js).
+
+import { journal, note } from "./aiguille.js";
+import { detail, erreur } from "./signale.js";
+import { ALIRE, ditRate } from "./zip.js";
 
 export const MAX_DEFAUT = 200e6;
 
@@ -67,4 +77,29 @@ export function nomPartie(nom, i, n) {
   if (n <= 1) return nom;
   const base = nom.replace(/\.zip$/, "");
   return `${base} (${i + 1} sur ${n}).zip`;
+}
+
+// n°15 : les ratés d'une archive ({i rang 1…n, statut HTTP, raison}), validés.
+export function manque(m, n = Infinity) {
+  return ((m && m.manquants) || []).filter((x) => x && Number.isInteger(x.i) && x.i >= 1 && x.i <= n &&
+    typeof x.raison === "string");
+}
+
+// « 111 sur 112 téléchargés » + « Réessayer le fichier manquant » ; faux s'il ne manque rien.
+export function bilan(m, o, b, relance) {
+  const rates = manque(m, o.els.length);
+  if (!rates.length) return false;
+  const n = o.els.length, k = rates.length, index = o.partage && o.partage.l && o.partage.l.index;
+  for (const x of rates) note(`élément ${x.i} : HTTP ${x.statut || "aucun"}, ${x.raison}`);
+  erreur(rates.some((x) => x.raison === "corrompu") ? "corrompu" : "telechargement", o.frappe, index);
+  rates.slice(0, 5).forEach((x) => detail(o.frappe, index, x));
+  const raisons = [...new Set(rates.map(ditRate))].join(", ");
+  const texte = `${k === 1 ? "Un fichier n'a" : k + " fichiers n'ont"} pas pu être téléchargé${k > 1 ? "s" : ""} ` +
+    `(${raisons}). L'archive contient les autres et ${ALIRE}, qui ${k > 1 ? "les" : "le"} nomme.`;
+  const geste = k === 1 ? "Réessayer le fichier manquant" : `Réessayer les ${k} fichiers manquants`;
+  const els = rates.map((x) => o.els[x.i - 1]);
+  if (globalThis.DOSJ) DOSJ.splice(0, DOSJ.length, ...journal());
+  dosFeuille("pause", `${n - k} sur ${n} téléchargés`, texte,
+    [["Fermer", dosFerme], [geste, () => { dosFerme(); relance(els); }, 1]], 1);
+  return true;
 }

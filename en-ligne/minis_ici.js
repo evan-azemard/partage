@@ -9,6 +9,9 @@
 // sur un canevas, posée à la place de sa tuile au même côté (rien ne bouge).
 // Une à la fois, au plus `MAXI` par page ; le coupable est écrit UNE fois.
 // Une miniature impossible n'est jamais une faute : la tuile reste.
+// Livrable 18 : depuis, le dépôt met TOUTES les images au paquet (HEIC par sa vue) ;
+// ce rattrapage ne sert plus qu'aux partages d'avant, en attendant `songe-nuage
+// miniatures <id>` ou la purge qui refait leur paquet.
 // OFFRE : complete(racine, partage, url, minis, prouve).
 // CONSOMME : prepare, clair (charge.js), image (vue.js).
 
@@ -17,6 +20,7 @@ import { clair, prepare } from "./charge.js";
 import { vueJpeg } from "./voir.js";
 
 const IMAGE_MAX = 12 << 20, TEXTE_LU = 16 << 10, MAXI = 80, COTE = 240, QUALITE = 0.78;
+const COTE_IMAGE = 96, QUALITE_IMAGE = 0.7;   // livrable 18 : comme le paquet du dépôt (minis.py)
 const encours = new Set();
 let dit = false;
 
@@ -58,12 +62,12 @@ async function fabrique(partage, url, el) {
 
 async function reduit(blob, el) {
   const bmp = await createImageBitmap(new Blob([blob], { type: el.a[0] }));
-  const r = Math.min(1, COTE / Math.max(bmp.width, bmp.height));
+  const r = Math.min(1, COTE_IMAGE / Math.max(bmp.width, bmp.height));
   const w = Math.max(1, Math.round(bmp.width * r)), h = Math.max(1, Math.round(bmp.height * r));
   const c = canevas(w, h);
   c.getContext("2d").drawImage(bmp, 0, 0, w, h);
   bmp.close();
-  return c.toDataURL("image/jpeg", QUALITE);
+  return c.toDataURL("image/jpeg", QUALITE_IMAGE);
 }
 
 // Seul le début d'un texte est lu (le reste du flux est abandonné).

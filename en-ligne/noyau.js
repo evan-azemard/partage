@@ -5,7 +5,15 @@
 // (prouvé par `banc-nuage --page`, qui déchiffre sous node des fichiers
 // chiffrés par Python). Module sans dépendance : page, service worker et banc.
 // OFFRE : lien, cle, cleElement, ouvreJson, ouvreIndex, dechiffreur, raison, lisible,
-// contenu (ce qu'un dossier montre : sous-dossiers puis fichiers), sous (tout ce qu'il contient).
+// contenu (ce qu'un dossier montre : sous-dossiers puis fichiers), sous (tout ce qu'il contient),
+// faute, apres, lit, DELAI_REPONSE.
+// n°17 (09/12/2026, Evan : un JPG cliqué, rien 20 s puis « l'ordinateur ne répond pas ») :
+// CAUSE : le stockage en ligne renvoie un 403 en text/html (« Sorry… », blocage anti-trafic)
+// que `raison` classait « reseau » ; aucune réponse attendue n'était bornée. `raison` est la
+// SEULE fonction qui classe une réponse : ce 403 devient `bloque_google` ; `lit` borne
+// l'attente d'une réponse (`DELAI_REPONSE`) et note statut HTTP + type de contenu.
+// n°15 : un déchiffrement ou une taille fausse lève `faute("corrompu")`, jamais une erreur
+// muette (classée « reseau » avant).
 
 const sub = globalThis.crypto.subtle;
 const txt = new TextEncoder();
@@ -74,17 +82,26 @@ function nonce(i) {
 
 // Flux d'octets chiffrés → flux du clair. Un bloc n'est déchiffré qu'une fois
 // le suivant commencé (le DERNIER porte "f") : un fichier tronqué échoue.
+// Une erreur qui porte sa raison (le service worker et l'archive la lisent).
+export function faute(raison, quoi = raison) {
+  return Object.assign(new Error(quoi), { raison });
+}
+
 export function dechiffreur(cleAes) {
   let tampon = new Uint8Array(0), m = 0, i = 0;
   const colle = (a, b) => { const c = new Uint8Array(a.length + b.length); c.set(a); c.set(b, a.length); return c; };
-  const bloc = async (octets, dernier) => new Uint8Array(await sub.decrypt({ name: "AES-GCM",
-    iv: nonce(i++), additionalData: txt.encode(dernier ? "f" : "m") }, cleAes, octets));
+  const bloc = async (octets, dernier) => {
+    try {
+      return new Uint8Array(await sub.decrypt({ name: "AES-GCM",
+        iv: nonce(i++), additionalData: txt.encode(dernier ? "f" : "m") }, cleAes, octets));
+    } catch { throw faute("corrompu", "dechiffrement"); }
+  };
   return new TransformStream({
     async transform(morceau, sortie) {
       tampon = colle(tampon, new Uint8Array(morceau));
       if (!m) {
         if (tampon.length < 8) return;
-        if (ENTETE.some((v, j) => tampon[j] !== v)) throw new Error("entete");
+        if (ENTETE.some((v, j) => tampon[j] !== v)) throw faute("corrompu", "entete");
         m = new DataView(tampon.buffer, tampon.byteOffset).getUint32(4) + 16;
         tampon = tampon.slice(8);
       }
@@ -94,7 +111,7 @@ export function dechiffreur(cleAes) {
       }
     },
     async flush(sortie) {
-      if (!m || !tampon.length) throw new Error("tronque");
+      if (!m || !tampon.length) throw faute("corrompu", "tronque");
       sortie.enqueue(await bloc(tampon, true));
     },
   });
@@ -102,10 +119,13 @@ export function dechiffreur(cleAes) {
 
 // Réponse de l'espace en ligne → raison lisible (le receveur ne voit jamais
 // le nom du service, seulement ce qui se passe et quoi faire).
-export function raison(statut, corps) {
+// n°17 : un 403 en page HTML, ou dont le corps dit « Sorry », est le blocage anti-trafic du
+// stockage en ligne pour CETTE connexion (`bloque_google`) : il se réessaie seul, plus tard.
+export function raison(statut, corps, type = "") {
   const c = String(corps || "");
   if (statut === 403 && /downloadQuotaExceeded|rateLimitExceeded|userRateLimitExceeded/.test(c))
     return "bloque";
+  if (statut === 403 && (/text\/html/i.test(String(type || "")) || /Sorry/.test(c))) return "bloque_google";
   if (statut === 404) return "introuvable";
   if (statut === 429 || statut >= 500) return "bloque";
   return "reseau";
@@ -115,11 +135,47 @@ export const PHRASES = {
   bloque: "Ce partage a été très téléchargé et son espace le freine un moment. Réessayez plus tard.",
   introuvable: "Ce partage n'existe plus : il a pris fin ou a été retiré.",
   reseau: "La connexion a été coupée. Réessayez.",
+  bloque_google: "Le stockage en ligne limite les accès depuis cette connexion. Réessayez dans un moment.",
+  corrompu: "Ce fichier est arrivé abîmé. Réessayez.",
   code: "Ce code ne correspond pas.",
   lien: "Ce lien est incomplet : recopiez-le en entier.",
   expire: "Ce partage a pris fin.",
   eteint: "L'ordinateur qui partage est éteint ou hors ligne : ce lien remarchera dès qu'il sera rallumé. Nouvel essai automatique.",
 };
+
+// Le délai d'un « Retry-After » (secondes ou date), en ms ; 0 s'il n'y en a pas.
+export function apres(r, maintenant = Date.now()) {
+  const v = r && r.headers && r.headers.get("Retry-After");
+  if (!v) return 0;
+  const s = /^\d+$/.test(v.trim()) ? Number(v) * 1000 : Date.parse(v) - maintenant;
+  return Number.isFinite(s) && s > 0 ? Math.min(s, 3600000) : 0;
+}
+
+// VERROU n°17 : aucune réponse n'est attendue sans fin. Rend les octets ; lève la raison
+// (`raison`) après avoir noté « HTTP <statut> <type> » ; une réponse qui ne vient pas en
+// `delai` ms (son corps en 5 × `delai`) est « reseau » (délai dépassé).
+export const DELAI_REPONSE = 12000;
+export async function lit(adresse, note = () => {}, delai = DELAI_REPONSE) {
+  const arret = new AbortController();
+  let t = setTimeout(() => arret.abort(), delai), r;
+  try { r = await fetch(adresse, { credentials: "omit", cache: "no-store", signal: arret.signal }); }
+  catch { clearTimeout(t); note(arret.signal.aborted ? `pas de réponse en ${delai / 1000} s` : "connexion refusée"); throw "reseau"; }
+  clearTimeout(t);
+  t = setTimeout(() => arret.abort(), 5 * delai);             // le corps : borné lui aussi
+  try {
+    if (!r.ok) {
+      const type = (r.headers.get("Content-Type") || "?").split(";")[0];
+      const q = raison(r.status, await r.text().catch(() => ""), type);
+      note(`HTTP ${r.status} ${type} (${q})`);
+      throw q;
+    }
+    return new Uint8Array(await r.arrayBuffer());
+  } catch (e) {
+    if (typeof e === "string") throw e;
+    note(arret.signal.aborted ? `réponse coupée après ${delai / 1000} s` : "réponse coupée");
+    throw "reseau";
+  } finally { clearTimeout(t); }
+}
 
 export function lisible(o) {
   const u = ["o", "Ko", "Mo", "Go", "To"];          // comme `depot.lisible`

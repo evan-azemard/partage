@@ -8,7 +8,9 @@
 // (telephone, tablette, ordinateur) ; jamais le lien, le code, un nom ni un texte.
 // BORNE : au plus un par type, par partage et par visiteur toutes les 10 min (stockage
 // local) ; un robot ne signale rien.
-// OFFRE : erreur(cle, frappe, index), appareil(agent). CONSOMME : G (vue.js).
+// n°15 : `detail` : un raté d'archive, « d:<élément>:<HTTP>:<raison> » (numéro de rang, code,
+// raison de la liste fermée `RAISONS`) ; jamais un nom de fichier ; même borne de 10 min.
+// OFFRE : erreur(cle, frappe, index), detail(frappe, index, rate), appareil(agent). CONSOMME : G (vue.js).
 
 import { G } from "./vue.js";
 
@@ -36,5 +38,19 @@ export function erreur(cle, frappe, index) {
     localStorage.setItem(k, String(n));
   } catch { /* sans stockage : le PC dédoublonne de toute façon */ }
   frappe(`e:${t}:${a}`);
+  return true;
+}
+
+const RAISONS = new Set(["reseau", "bloque", "bloque_google", "introuvable", "corrompu"]);
+
+export function detail(frappe, index, { i, statut, raison } = {}) {
+  if (!Number.isInteger(i) || i < 1 || i > 99999 || !RAISONS.has(raison) || !index || !appareil()) return false;
+  const s = Number.isInteger(statut) && statut >= 100 && statut < 600 ? statut : 0;
+  try {
+    const k = `dos-d:${index}:${i}`, n = Date.now();
+    if (n - Number(localStorage.getItem(k) || 0) < FENETRE) return false;
+    localStorage.setItem(k, String(n));
+  } catch { /* sans stockage */ }
+  frappe(`d:${i}:${s}:${raison}`);
   return true;
 }

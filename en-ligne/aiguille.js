@@ -13,7 +13,8 @@
 // coupé = « Reconnexion… » qui réessaie seule (`reconnecte`), puis abandon propre ; le
 // journal (`note`, `journal`) suit la visite d'une page à l'autre (relais compris) et
 // ne garde que des FAITS : jamais d'adresse, de jeton, de clé ni de code.
-// OFFRE : estRenvoi, ouvreRenvoi, parBoite, reconnecte, note, journal, oublieJournal.
+// OFFRE : estRenvoi, ouvreRenvoi, parBoite, reconnecte, note, journal, oublieJournal,
+// voie, reessayable, attente, etatReprise, heure (n°17).
 
 const sub = globalThis.crypto.subtle;
 const txt = new TextEncoder();
@@ -109,20 +110,91 @@ export function passages(ajoute = 0) {
   return n;
 }
 
-// « Reconnexion… » : `essai()` rend vrai quand c'est revenu ; toutes les `pas` ms,
-// `max` fois au plus, puis `abandon()`. `montre(n)` dit l'essai en cours. Rend un arrêt.
-export function reconnecte({ essai, montre, abandon, pas = 4000, max = 30 }) {
-  let n = 0, fini = false, t = 0;
-  const tour = async () => {
-    if (fini) return;
-    n++;
-    montre(n);
-    let ok = false;
-    try { ok = await essai(n); } catch (e) { note("essai " + n + " : " + (typeof e === "string" ? e : "échec")); }
-    if (fini || ok) return;
-    if (n >= max) { fini = true; return abandon(); }
-    t = setTimeout(tour, pas);
+// « RECONNEXION… » HONNÊTE (n°17, 09/12/2026, Evan : « essai 1 » figé, « toutes les 4 s » faux).
+// CAUSE : un seul pas fixe annoncé, un essai pouvait attendre sans fin (compteur figé).
+// `essai(n)` rend vrai quand c'est revenu (ou lève la raison) ; attentes 4, 8, 16, 32 s puis
+// 60 s au plus (`attente`) ; `montre(n)` à chaque essai lancé ET à chaque attente posée ;
+// `max` essais puis `abandon()`. `deja` : la raison d'un refus déjà vu (il compte pour l'essai 1,
+// on attend d'abord).
+// VERROU : UN seul minuteur (`programme` efface le précédent) ; un essai qui ne rend rien en
+// `limite` ms compte comme raté ; l'heure du prochain essai n'existe que dans `ETAT`.
+// GARDE-FOU (`tic`, chaque seconde) : minuteur perdu ou en retard ⇒ essai lancé tout de
+// suite ; compteur et heure affichés relus et recalés sur `ETAT` ; une phrase « ordinateur »
+// sur la voie en ligne est remplacée. Chaque fois le coupable est écrit `[garde n°17]`.
+// `horloge` : {maintenant, plus, moins, tous, arrete} (injectée par le banc). Rend un arrêt.
+export const voie = (h = globalThis.location && location.hash) => (/^#b\./.test(h || "") ? "pc" : "en_ligne");
+export const reessayable = (r) => r === "reseau" || r === "bloque_google";
+export const attente = (n, pas = 4000, plafond = 60000) => Math.min(plafond, pas * 2 ** Math.max(0, n - 1));
+let ETAT = null;
+export const etatReprise = () => ETAT && { ...ETAT };
+const HORLOGE = { maintenant: () => Date.now(), plus: (f, ms) => setTimeout(f, ms), moins: (t) => clearTimeout(t),
+  tous: (f, ms) => setInterval(f, ms), arrete: (t) => clearInterval(t) };
+export const heure = (ms) => { const d = new Date(ms); return [d.getHours(), d.getMinutes(), d.getSeconds()]
+  .map((x) => String(x).padStart(2, "0")).join(":"); };
+
+export function reconnecte({ essai, montre, abandon, pas = 4000, plafond = 60000, max = 30, deja = null,
+  limite = 15000, horloge = HORLOGE, recale = recaleEcran }) {
+  const h = horloge, e = { n: deja ? 1 : 0, raison: deja, prochain: 0, delai: 0, enCours: false, voie: voie(), fini: false };
+  let t = null, essais = 0, pauses = 0;
+  ETAT = e;
+  const programme = (ms) => { if (t !== null) h.moins(t); t = h.plus(() => { t = null; tour(); }, ms); };
+  const attend = () => {
+    if (e.n >= max) { fin(); return abandon(); }
+    e.delai = attente(++pauses, pas, plafond);
+    e.prochain = h.maintenant() + e.delai;
+    e.enCours = false;
+    montre(e.n, { ...e });
+    programme(e.delai);
   };
-  t = setTimeout(tour, 0);
-  return () => { fini = true; clearTimeout(t); };
+  const tour = async () => {
+    if (e.fini || e.enCours) return;
+    if (t !== null) { h.moins(t); t = null; }
+    e.n++; essais++;
+    e.enCours = true;
+    e.lance = h.maintenant();
+    if (e.n > 1) montre(e.n, { ...e });     // le 1er essai n'a encore rien raté : rien à annoncer
+    let ok = false, borne = null;
+    try {
+      ok = await Promise.race([essai(e.n), new Promise((_, non) => { borne = h.plus(() => {
+        note("essai " + e.n + " : pas de réponse en " + limite / 1000 + " s"); non("reseau"); }, limite); })]);
+      if (!ok) e.raison = e.voie === "pc" ? null : e.raison || "reseau";
+    } catch (x) {
+      e.raison = typeof x === "string" ? x : (x && x.raison) || "reseau";
+      note("essai " + e.n + " : " + e.raison);
+    }
+    h.moins(borne);
+    if (e.fini) return;
+    if (ok) return fin();
+    attend();
+  };
+  const tic = () => {
+    if (e.fini || ETAT !== e) return;
+    const en_retard = !e.enCours && e.prochain && h.maintenant() > e.prochain + 1000;
+    if (!e.enCours && (t === null || en_retard)) {
+      console.warn("[garde n°17] minuteur " + (t === null ? "perdu" : "en retard") + " : essai " + (e.n + 1) + " lancé");
+      return tour();
+    }
+    recale({ ...e }, h.maintenant(), () => montre(e.n, { ...e }));
+  };
+  const minuteurTic = h.tous(tic, 1000);
+  const fin = () => { e.fini = true; if (t !== null) h.moins(t); t = null; h.arrete(minuteurTic); };
+  if (deja) { note("refus : " + deja + (e.voie === "en_ligne" ? " ; voie du PC inconnue pour ce lien : aucune bascule" : "")); attend(); }
+  else programme(0);
+  return Object.assign(() => fin(), { etat: () => ({ ...e }), essais: () => essais, tic });
+}
+
+// Ce que montre la feuille « Reconnexion… » (vue.js `attente`) relu contre `ETAT`.
+function recaleEcran(e, maintenant, remontre) {
+  const d = globalThis.document;
+  const f = d && d.querySelector("[data-reprise]");
+  if (!f) return;
+  const faux = [];
+  if (e.voie === "en_ligne" && /ordinateur/i.test(f.textContent)) faux.push("phrase de l'ordinateur sur la voie en ligne");
+  const n = f.querySelector("[data-essai]");
+  if (!n || n.textContent !== String(e.n)) faux.push("numéro d'essai");
+  const hh = f.querySelector("[data-heure]");
+  if (!e.enCours && (!hh || hh.textContent !== heure(e.prochain))) faux.push("heure du prochain essai");
+  if (faux.length) { console.warn("[garde n°17] écran recalé : " + faux.join(", ")); return remontre(); }
+  const reste = f.querySelector("[data-reste]");
+  if (reste) reste.textContent = String(Math.max(0, Math.ceil((e.prochain - maintenant) / 1000)));
 }
