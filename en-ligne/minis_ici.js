@@ -14,6 +14,7 @@
 
 import { image } from "./vue.js";
 import { clair, prepare } from "./charge.js";
+import { vueJpeg } from "./voir.js";
 
 const IMAGE_MAX = 12 << 20, TEXTE_LU = 16 << 10, MAXI = 80, COTE = 240, QUALITE = 0.78;
 const encours = new Set();
@@ -48,19 +49,21 @@ export async function complete(racine, partage, url, minis, prouve) {
 }
 
 async function fabrique(partage, url, el) {
+  if (el.v) return reduit(await vueJpeg(partage, url, el), el);   // n°662 HEIC : par sa vue
   const [pret] = await prepare(partage, url, [el]);
   const flux = await clair(pret, () => {});
-  if (el.a[1] === "image") {
-    const blob = await new Response(flux).blob();
-    const bmp = await createImageBitmap(new Blob([blob], { type: el.a[0] }));
-    const r = Math.min(1, COTE / Math.max(bmp.width, bmp.height));
-    const w = Math.max(1, Math.round(bmp.width * r)), h = Math.max(1, Math.round(bmp.height * r));
-    const c = canevas(w, h);
-    c.getContext("2d").drawImage(bmp, 0, 0, w, h);
-    bmp.close();
-    return c.toDataURL("image/jpeg", QUALITE);
-  }
+  if (el.a[1] === "image") return reduit(await new Response(flux).blob(), el);
   return feuille(await debut(flux));
+}
+
+async function reduit(blob, el) {
+  const bmp = await createImageBitmap(new Blob([blob], { type: el.a[0] }));
+  const r = Math.min(1, COTE / Math.max(bmp.width, bmp.height));
+  const w = Math.max(1, Math.round(bmp.width * r)), h = Math.max(1, Math.round(bmp.height * r));
+  const c = canevas(w, h);
+  c.getContext("2d").drawImage(bmp, 0, 0, w, h);
+  bmp.close();
+  return c.toDataURL("image/jpeg", QUALITE);
 }
 
 // Seul le début d'un texte est lu (le reste du flux est abandonné).

@@ -14,7 +14,7 @@
 // mémoire un téléchargement que le service worker n'a pas reçu ou a vu interrompu.
 // OFFRE : ident, prepare, telecharge, barre, clair.
 // CONSOMME : cleElement, dechiffreur, lisible, raison (noyau.js), zipFlux,
-// zipTaille (zip.js), `dosOk` (anime.js).
+// zipTaille (zip.js), `dosOk`, `dosFeuille`, `dosFerme`, `DOSF` (anime.js).
 
 import * as N from "./noyau.js";
 import { zipFlux, zipTaille } from "./zip.js";
@@ -31,24 +31,39 @@ export function prepare(partage, url, els, base = "") {
     nom: el.p.slice(base.length), cle: await N.cleElement(partage.k, el.n) })));
 }
 
-// La progression sous le bouton : une barre et la phrase de ce qui se charge.
-export function barre(ici, verbe, nom, total) {
+// La progression de la maquette 3 : l'anneau (`page_tuiles.anneau`), pourcentage, nom de
+// ce qui se charge (« Nom (i sur n).zip » partie par partie), « X Mo sur Y Mo ».
+// `feuille` : dans la feuille d'état (téléchargement, puis « C'est arrivé ») ; sinon
+// sous `ici` (visionneuse). La teinte de l'anneau passe par le CSSOM (aucun attribut style).
+const PHRASE = { zip: "Préparation de l'archive. Gardez cette page ouverte.",
+  un: "Téléchargement en cours. Gardez cette page ouverte.", voir: "Chargement de l'aperçu." };
+export function barre(ici, verbe, nom, total, feuille = false) {
   const z = document.createElement("div");
   z.className = "progres";
   z.setAttribute("role", "status");
-  z.innerHTML = `<progress max="${Math.max(1, total)}" value="0"></progress><span></span>`;
-  const phrase = z.querySelector("span"), p = z.querySelector("progress");
+  z.innerHTML = `<div class="avance"><div class="anneau-t"><b></b></div><div><span class="q"></span>` +
+    `<span class="s"></span></div></div><span class="avance-bas"></span>`;
+  const [anneau, pc, q, s, bas] = ["anneau-t", "anneau-t b", "q", "s", "avance-bas"].map((c) => z.querySelector("." + c));
   const dit = (n) => {
-    p.value = Math.min(n, total);
     if (z.dataset.nom) nom = z.dataset.nom;           // n°660 : la partie en cours
-    phrase.textContent = `${verbe} de « ${nom} » : ${N.lisible(n)} sur ${N.lisible(total)}`;
+    const p = total > 0 ? Math.floor(100 * Math.min(n, total) / total) : 0;
+    anneau.style.setProperty("--p", String(p));
+    pc.textContent = p + " %";
+    q.textContent = nom;
+    s.textContent = verbe === "Chargement" ? PHRASE.voir : /\.zip$/.test(nom) ? PHRASE.zip : PHRASE.un;
+    bas.textContent = `${N.lisible(Math.min(n, total))} sur ${N.lisible(total)}`;
   };
+  const pose = feuille ? (x) => { dosFeuille("tourne", nom, ""); DOSF.f.replaceChildren(x); } : (x) => ici.after(x);
   dit(0);
-  ici.after(z);
-  // `reste` : combien de temps « est arrivé » se lit (0 : la visionneuse montre déjà le fichier).
+  pose(z);
+  // `reste` : combien de temps « C'est arrivé » se lit (0 : la visionneuse montre déjà le fichier).
   return { dit, z, fin(ok, reste = 2500) {
-    if (ok) { dit(total); phrase.textContent = `« ${nom} » est arrivé`; }
-    setTimeout(() => z.remove(), ok ? reste : 0);
+    if (!ok || !feuille) return void setTimeout(() => z.remove(), ok ? reste : 0);
+    dit(total);
+    if (!z.isConnected) return;                       // la personne a déjà fermé la feuille
+    dosFeuille("ok", "C'est arrivé", `${nom} est dans vos téléchargements.`, [["Fermer", dosFerme, 1]]);
+    const f = DOSF && DOSF.f;
+    setTimeout(() => { if (DOSF && DOSF.f === f && f.querySelector(".rond.ok")) dosFerme(); }, reste);
   } };
 }
 
@@ -63,7 +78,7 @@ export function telecharge(o) {
     : zipTaille(els.map((el) => ({ nom: el.p.slice(base.length), taille: el.t })));
   const sw = W.flux() && navigator.serviceWorker.controller;      // VERROU n°660
   const id = ident();
-  const suivi = barre(b.closest("li") ? b.closest("li").querySelector(".mt") : b, "Téléchargement", nom, total);
+  const suivi = barre(b, "Téléchargement", nom, total, true);
   let demande = null, attendu = null;
   const reprise = (pourquoi) => {                                 // GARDE-FOU n°660
     W.retient(pourquoi);

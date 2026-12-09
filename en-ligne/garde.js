@@ -22,8 +22,9 @@
 
 import * as N from "./noyau.js";
 
-// Drapeaux d'animation de la page servie (jamais un secret, jamais une clé).
-const PERMIS = new Set(["dos-vu", "dos-non", "dos-code"]);
+// Drapeaux d'animation de la page servie et journal de visite (faits seulement :
+// jamais un secret, une clé, une adresse ni un code).
+const PERMIS = new Set(["dos-vu", "dos-non", "dos-code", "dos-journal", "dos-essais"]);
 let preuve = null;                      // {k, index, lien} : posée par ce module seul
 
 export function purge(raison) {
@@ -64,7 +65,7 @@ export const prouve = (p) => !!(p && preuve && p.k === preuve.k && p.index === p
 export const oublie = () => { preuve = null; };
 
 // Ce que la page ne montre jamais sans preuve : liste, noms, téléchargements, visionneuse.
-const DEVOILE = "ul li, button[data-n], button[data-d], .nm, .scene, main.liste, main.voir";
+const DEVOILE = "ul li, button[data-n], button[data-d], .nm, .scene, main.liste, main.voir, .grille:not(.decor)";
 
 export function surveille(main, etat, retour) {
   let vu = false;

@@ -16,12 +16,18 @@ import { G } from "./vue.js";
 
 const ICI = true;                 // contre-essai du banc : false = la page relit l'index
 const T = G.genres.table;
+const VUES = G.genres.vues || [], ID = /^[A-Za-z0-9_-]{10,200}$/;
+const VUE = true;                 // contre-essai du banc (n°662 HEIC) : false = vue ignorée
 
 export function genre(el) {
   if (!ICI) return Array.isArray(el.a) ? el.a : null;
   const nom = String(el.p || "").split("/").pop();
   const point = nom.lastIndexOf(".");
   const ext = point > 0 ? nom.slice(point + 1).toLowerCase() : "";
+  // n°662 HEIC : un HEIC, HEIF ou TIFF se regarde par SA vue JPEG (`v`, scellée à
+  // part) ; sans vue, jamais annoncé lisible (VERROU, comme `minis.genre`).
+  if (VUES.includes(ext)) return VUE && typeof el.v === "string" && ID.test(el.v)
+    ? ["image/jpeg", "image"] : null;
   if (!Object.hasOwn(T, ext)) return null;
   const [type, sorte] = T[ext];
   if (sorte === "texte" && !(Number(el.t) <= G.genres.texte_max)) return null;

@@ -92,6 +92,11 @@ async function charge(ctx, el, o) {
   const mini = ctx.minis.get(el.n);
   let src = o.src;
   try {
+    if (el.v) {                   // n°662 HEIC : la vue JPEG, jamais l'original HEIC
+      pose(o, URL.createObjectURL(await vueJpeg(ctx.partage, ctx.url, el)), mini);
+      o.suivi.fin(true, 0);
+      return;
+    }
     const [pret] = await prepare(ctx.partage, ctx.url, [el]);
     ctx.frappe("t");
     if (o.sw) {
@@ -138,4 +143,16 @@ function pose(o, src, mini) {
   if (o.pose) return;
   o.pose = true;
   o.ici.insertAdjacentHTML("afterend", scene(o.genre, src, o.nom, mini));
+}
+
+// n°662 HEIC : la vue JPEG d'un HEIC, HEIF ou TIFF, scellée à part au dépôt sous
+// `HKDF(K, "songe-nuage/vue/<n>")` (`songenuage/vues.py`) ; « Télécharger »
+// rend toujours l'original. Un contenu qui n'est pas un JPEG est refusé.
+export async function vueJpeg(partage, url, el) {
+  const r = await fetch(url(el.v), { credentials: "omit", cache: "no-store" });
+  if (!r.ok) throw N.raison(r.status, await r.text());
+  const o = await N.ouvreJson(partage.k, "vue/" + el.n, new Uint8Array(await r.arrayBuffer()));
+  const j = o && typeof o.j === "string" ? o.j : "";
+  if (!/^\/9j\/[A-Za-z0-9+/]+={0,2}$/.test(j)) throw "reseau";
+  return new Blob([Uint8Array.from(atob(j), (c) => c.charCodeAt(0))], { type: "image/jpeg" });
 }

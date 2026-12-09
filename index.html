@@ -1,66 +1,114 @@
 <!doctype html>
 <!--
-  LA PAGE RELAIS DU LIEN PERMANENT (songe-partage, 04/11/2026).
+  LA PAGE RELAIS DU LIEN PERMANENT (songe-partage, 04/11/2026 ; dessin maquette 3 le 09/12/2026).
   Publiée telle quelle sur la page publique nommée dans relais.py (RELAIS).
-  Le lien est RELAIS#<jeton>.<clé publique> : rien après # ne quitte le
-  navigateur. La page lit la dernière adresse signée du PC qui partage sur la
-  boîte aux lettres (sujet = haché du jeton), vérifie la signature Ed25519,
-  n'accepte qu'une adresse https://<mots>.trycloudflare.com, puis y renvoie.
-  Même calcul du sujet et de la charge que songepartage/relais.py.
-  n°535 : un enregistrement signé {"v": …} dit « ce lien vit EN LIGNE » (fragment
-  chiffré par une clé tirée du jeton) : la page renvoie vers la page en ligne.
-  Rien dans la boîte (PC éteint depuis plus de 12 h) mais une inscription
-  boites/<h>.json pour la clé de ce lien : la page en ligne lit la boîte durable
-  du poste (#b.<jeton>.<clé>). Le plus récent des enregistrements gagne.
+  Lien RELAIS#<jeton>.<clé publique>[.retour] (rien après # ne quitte le navigateur) :
+  lit la dernière adresse signée (Ed25519) du PC sur la boîte (sujet = haché du jeton,
+  même calcul que songepartage/relais.py), n'accepte que https://<mots>.trycloudflare.com.
+  n°535 : {"v"} signé = page en ligne ; boîte vide mais boites/<h>.json = boîte durable.
+  `.retour` (le PC ne connaît pas ce jeton) : une adresse de PC n'est JAMAIS suivie
+  (boucle), « Ce partage n'existe plus ». Boîte vide ou injoignable : essai toutes les
+  6 s, 20 au plus, puis « Réessayer ». « Détails » : faits et codes seulement, jamais
+  d'adresse, jeton, clé, sujet ni contenu. Dessin copié de songepartage/page_tuiles.py.
 -->
 <html lang="fr"><head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="robots" content="noindex, nofollow">
 <meta name="referrer" content="no-referrer">
+<meta name="color-scheme" content="dark light">
 <title>Fichiers partagés</title>
 <style>
-:root { --fond: #f4f5f8; --carte: #ffffff; --encre: #16181d; --doux: #5b6170; --accent: #3d5afe; --sur-accent: #ffffff; --bord: #dfe2ea; }
-@media (prefers-color-scheme: dark) {
-  :root { --fond: #0d0e11; --carte: #17191e; --encre: #eef0f5; --doux: #9aa0ae; --accent: #6b82ff; --sur-accent: #ffffff; --bord: #2a2d35; }
-}
-* { box-sizing: border-box; }
-body { margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center;
-       background: var(--fond); color: var(--encre); padding: 16px;
-       font: 16px/1.5 system-ui, sans-serif; }
-main { background: var(--carte); border: 1px solid var(--bord); border-radius: 22px; padding: 32px 28px;
-       max-width: 440px; width: 100%; text-align: center; }
-h1 { font-size: 21px; margin: 0 0 8px; }
-p { margin: 0 0 18px; color: var(--doux); }
-.anneau { width: 34px; height: 34px; margin: 0 auto 18px; border-radius: 50%;
-          border: 3px solid var(--bord); border-top-color: var(--accent); animation: tour 0.9s linear infinite; }
-@keyframes tour { to { transform: rotate(360deg); } }
-@media (prefers-reduced-motion: reduce) { .anneau { animation-duration: 3s; } }
-button { font: inherit; font-weight: 600; border: 0; border-radius: 999px; padding: 10px 22px;
-         background: var(--accent); color: var(--sur-accent); cursor: pointer; }
-button:hover { filter: brightness(1.08); }
-button:active { filter: brightness(0.95); }
-[hidden] { display: none !important; }
+:root{--fond:#0b0c10;--carte:#15171c;--carte2:#1c1f26;--encre:#eef0f5;--doux:#9aa0ae;--bord:rgba(255,255,255,.08);
+--ac:#7c9cff;--ac2:rgba(124,156,255,.16);--err:#ff8a8a;--ombre:0 20px 60px rgba(0,0,0,.5);--tuile:rgba(255,255,255,.06);--voile:rgba(0,0,0,.35)}
+@media (prefers-color-scheme: light){:root{--fond:#f1f3f8;--carte:#fff;--carte2:#f4f6fb;--encre:#15171d;--doux:#5d6372;
+--bord:rgba(20,25,40,.08);--ac:#3556f5;--ac2:rgba(53,86,245,.10);--err:#d64545;--ombre:0 20px 50px rgba(30,40,80,.14);
+--tuile:rgba(20,25,40,.05);--voile:rgba(120,125,140,.28)}}
+*{box-sizing:border-box}html{background:var(--fond)}
+body{margin:0;background:var(--fond);color:var(--encre);min-height:100vh;font-family:Manrope,system-ui,sans-serif;
+font-size:16px;line-height:1.45;position:relative;overflow:hidden}
+body::before{content:"";position:fixed;inset:-20%;pointer-events:none;z-index:0;
+background:radial-gradient(40% 35% at 20% 10%,var(--ac2),transparent 70%),radial-gradient(35% 30% at 85% 90%,rgba(255,150,190,.08),transparent 70%)}
+.t-page{position:relative;z-index:1;max-width:1160px;margin:0 auto;padding:56px 18px 28px}
+@media (min-width:760px){.t-page{padding:60px 40px 40px}}
+.t-marque{font-size:13px;font-weight:700;letter-spacing:.02em;color:var(--doux);display:flex;align-items:center;gap:8px}
+.t-marque i{width:18px;height:18px;border-radius:6px;display:inline-block;background:linear-gradient(135deg,#a3c2ff,#ffeff4 50%,#ffb9d0)}
+.feuille .t-marque{justify-content:center;margin:0 0 20px}
+.grille{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;margin:0;padding:0}
+@media (min-width:760px){.grille{grid-template-columns:repeat(3,minmax(0,1fr))}}
+.carte-t{padding:22px 16px 16px;border-radius:22px;background:var(--carte2);box-shadow:inset 0 0 0 1px var(--bord);
+display:flex;flex-direction:column;gap:14px;min-height:164px}
+.decor{filter:blur(10px);opacity:.5;pointer-events:none;user-select:none}
+.decor i{display:block;height:12px;border-radius:6px;background:var(--tuile)}
+.decor i.ic{width:54px;height:54px;border-radius:14px;background:var(--ac2)}
+.decor .tete{display:flex;flex-direction:column;gap:12px;margin-bottom:26px}
+.decor .tete i.h{height:30px;width:46%;border-radius:10px}
+.voile{position:fixed;inset:0;z-index:20;background:var(--voile);backdrop-filter:blur(8px)}
+.feuille{position:fixed;z-index:21;left:0;right:0;bottom:0;padding:26px 22px calc(22px + env(safe-area-inset-bottom));
+border-radius:30px 30px 0 0;background:var(--carte);box-shadow:var(--ombre),inset 0 0 0 1px var(--bord);
+max-height:92vh;overflow:auto;color:var(--encre);text-align:center}
+@media (min-width:760px){.feuille{left:50%;right:auto;bottom:auto;top:50%;width:520px;transform:translate(-50%,-50%);border-radius:30px;padding:34px}}
+.feuille h2{font-size:24px;font-weight:800;letter-spacing:-.02em;margin:0 0 8px}
+.feuille p{color:var(--doux);margin:0 0 20px;font-size:15px}
+.feuille .compte{font-size:13px;margin:-10px 0 16px;font-variant-numeric:tabular-nums}
+.rond{width:84px;height:84px;border-radius:50%;display:grid;place-items:center;margin:0 auto 18px}
+.rond svg{width:40px;height:40px;fill:none;stroke:currentColor;stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round}
+.rond.err{color:var(--err);background:color-mix(in srgb,var(--err) 16%,transparent);box-shadow:0 0 40px color-mix(in srgb,var(--err) 28%,transparent)}
+.rond.tourne{background:none;box-shadow:none;position:relative}.rond.tourne svg{display:none}
+.rond.tourne::before{content:"";position:absolute;inset:0;border-radius:50%;background:conic-gradient(rgba(79,107,255,0),var(--ac) 62%,#ff6fa8);
+-webkit-mask:radial-gradient(farthest-side,transparent calc(100% - 5px),#000 calc(100% - 4.5px));
+mask:radial-gradient(farthest-side,transparent calc(100% - 5px),#000 calc(100% - 4.5px));animation:tourne .9s linear infinite}
+@keyframes tourne{to{transform:rotate(360deg)}}.bt{font:inherit;font-weight:700;font-size:15px;border:0;border-radius:999px;padding:13px 24px;cursor:pointer;margin:0;
+display:inline-flex;align-items:center;justify-content:center;transition:filter .15s ease-out,box-shadow .15s ease-out}
+.bt.p{color:#fff;background:linear-gradient(135deg,var(--ac),color-mix(in srgb,var(--ac) 62%,#a98bff));box-shadow:0 8px 24px color-mix(in srgb,var(--ac) 38%,transparent)}
+.bt.p:hover{filter:brightness(1.12);box-shadow:0 8px 24px color-mix(in srgb,var(--ac) 38%,transparent),0 0 0 4px rgba(255,255,255,.18)}
+.bt:active{filter:brightness(.94)}.bt:focus-visible{outline:2px solid var(--ac);outline-offset:3px}
+.details{margin:16px 0 0;text-align:left;font-size:13px;color:var(--doux)}
+.details summary{cursor:pointer;text-align:center;list-style:none;font-weight:700;border-radius:8px;transition:color .15s ease-out}
+.details summary:hover{color:var(--encre)}.details summary::-webkit-details-marker{display:none}
+.details summary::after{content:" \25BE"}.details[open] summary::after{content:" \25B4"}
+.details pre{margin:10px 0 0;padding:12px 14px;border-radius:14px;background:var(--carte2);box-shadow:inset 0 0 0 1px var(--bord);
+white-space:pre-wrap;word-break:break-word;max-height:220px;overflow:auto;font:12px/1.5 ui-monospace,monospace;color:var(--doux);user-select:text}
+@media (prefers-reduced-motion:reduce){.rond.tourne::before{animation-duration:2.4s}.bt,.details summary{transition:none}}
+[hidden]{display:none!important}
 </style></head>
-<body><main>
-  <div class="anneau" id="anneau"></div>
-  <h1 id="titre">Ouverture des fichiers partagés…</h1>
+<body>
+<div class="t-page decor" aria-hidden="true"><div class="tete"><i style="width:120px"></i><i class="h"></i><i style="width:28%"></i></div>
+<div class="grille"><div class="carte-t"><i class="ic"></i><i style="width:70%"></i><i style="width:40%"></i></div><div class="carte-t"><i class="ic"></i><i style="width:70%"></i><i style="width:40%"></i></div><div class="carte-t"><i class="ic"></i><i style="width:70%"></i><i style="width:40%"></i></div><div class="carte-t"><i class="ic"></i><i style="width:70%"></i><i style="width:40%"></i></div><div class="carte-t"><i class="ic"></i><i style="width:70%"></i><i style="width:40%"></i></div><div class="carte-t"><i class="ic"></i><i style="width:70%"></i><i style="width:40%"></i></div><div class="carte-t"><i class="ic"></i><i style="width:70%"></i><i style="width:40%"></i></div><div class="carte-t"><i class="ic"></i><i style="width:70%"></i><i style="width:40%"></i></div><div class="carte-t"><i class="ic"></i><i style="width:70%"></i><i style="width:40%"></i></div></div></div>
+<div class="voile"></div>
+<section class="feuille" id="feuille" role="status" aria-live="polite">
+  <div class="t-marque"><i></i>Dreamglint OS</div>
+  <div class="rond tourne" id="rond" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M3 9a14 14 0 0 1 4-2.6M21 9a14 14 0 0 0-5-3M6.5 13a8 8 0 0 1 3-1.8M17.5 13a8 8 0 0 0-2.5-1.6M12 18h.01M4 4l16 16"/></svg></div>
+  <h2 id="titre">Ouverture des fichiers partagés…</h2>
   <p id="texte">Un instant, on retrouve l'ordinateur qui les partage.</p>
-  <button id="reessayer" hidden>Réessayer</button>
-</main>
+  <p class="compte" id="compte" hidden></p>
+  <button class="bt p" id="reessayer" type="button" hidden>Réessayer</button>
+  <details class="details" id="details" hidden><summary>Détails</summary><pre id="journal"></pre></details>
+</section>
 <script>
 "use strict";
 const BOITE_DEFAUT = "https://ntfy.sh";
 const ADRESSE = /^https:\/\/[a-z0-9]+(?:-[a-z0-9]+)+\.trycloudflare\.com$/;
-const REESSAI_MS = 20000;
+const REESSAI_MS = 6000, PLAFOND = 20;
 const $ = (id) => document.getElementById(id);
-let minuterie = null;
+let minuterie = null, essai = 0, frappe = "";
+const lignes = [];
 
-function dit(titre, texte, attente, bouton) {
-  $("titre").textContent = titre;
-  $("texte").textContent = texte;
-  $("anneau").hidden = !attente;
+function note(fait) {
+  // Faits et codes seulement : l'appelant ne passe jamais d'adresse, de jeton ni de clé.
+  const h = new Date().toTimeString().slice(0, 8);
+  lignes.push(h + "  " + fait);
+  if (lignes.length > 60) lignes.shift(); // borné
+  $("journal").textContent = lignes.join("\n");
+}
+
+function dit(titre, texte, etat, bouton, compte) {
+  // etat : "tourne" (attente, reconnexion) ou "err". La feuille reste, seul le texte change.
+  $("titre").textContent = titre; $("texte").textContent = texte;
+  $("rond").className = "rond " + etat;
   $("reessayer").hidden = !bouton;
+  $("compte").hidden = !compte; $("compte").textContent = compte || "";
+  $("details").hidden = !(lignes.length && (etat === "err" || compte));
 }
 
 function octets(b64) {
@@ -68,24 +116,23 @@ function octets(b64) {
   return Uint8Array.from(s, (c) => c.charCodeAt(0));
 }
 
-async function sujet(jeton) {
-  const h = await crypto.subtle.digest("SHA-256", new TextEncoder().encode("songe-partage:" + jeton));
-  return "dream-" + Array.from(new Uint8Array(h).slice(0, 16), (b) => b.toString(16).padStart(2, "0")).join("");
+async function hex(texte) {
+  const h = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(texte)); return Array.from(new Uint8Array(h).slice(0, 16), (b) => b.toString(16).padStart(2, "0")).join("");
 }
+async function sujet(jeton) { return "dream-" + (await hex("songe-partage:" + jeton)); }
 
-function local() {
-  return location.protocol === "file:" || ["localhost", "127.0.0.1"].includes(location.hostname);
-}
-
+function local() { return location.protocol === "file:" || ["localhost", "127.0.0.1"].includes(location.hostname); }
+function ici() { return location.href.split("#")[0].split("?")[0]; }
 function enLigne() {
   // La page en ligne vit à côté (en-ligne/) ; une autre n'est acceptée qu'en essai local.
   const q = new URLSearchParams(location.search).get("en_ligne");
-  return (local() && q) ? q : new URL("en-ligne/", location.href.split("#")[0].split("?")[0]).href;
+  return (local() && q) ? q : new URL("en-ligne/", ici()).href;
 }
 
-async function hex(texte) {
-  const h = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(texte));
-  return Array.from(new Uint8Array(h).slice(0, 16), (b) => b.toString(16).padStart(2, "0")).join("");
+function boite() {
+  // Une autre boîte n'est acceptée qu'en essai local, jamais sur la page publique.
+  const q = new URLSearchParams(location.search).get("boite");
+  return (local() && q) ? q.replace(/\/$/, "") : BOITE_DEFAUT;
 }
 
 async function vers(jeton, v) {
@@ -103,19 +150,13 @@ async function vers(jeton, v) {
 async function inscrit(pub) {
   // n°535 : ce poste a-t-il une boîte durable en ligne ? (fichier statique à côté)
   try {
-    const r = await fetch(new URL("boites/" + (await hex("songe-nuage:boite:" + pub)) + ".json",
-      location.href.split("#")[0].split("?")[0]).href, { cache: "no-store" });
+    const r = await fetch(new URL("boites/" + (await hex("songe-nuage:boite:" + pub)) + ".json", ici()).href,
+      { cache: "no-store" });
+    note("inscription durable : réponse " + r.status);
     return r.ok;
-  } catch (_e) { return false; }
+  } catch (_e) { note("inscription durable : aucune réponse"); return false; }
 }
 
-function boite() {
-  // Une autre boîte n'est acceptée qu'en essai local, jamais sur la page publique.
-  const q = new URLSearchParams(location.search).get("boite");
-  return (local() && q) ? q.replace(/\/$/, "") : BOITE_DEFAUT;
-}
-
-let frappe = "";
 function frappeUneFois(jeton) {
   // n°515 : un coup sur la boîte, une seule fois par ouverture de la page. Si le
   // PC dormait, c'est ce coup que le PC lira au réveil. Aucun contenu, rien du jeton.
@@ -127,66 +168,83 @@ function frappeUneFois(jeton) {
 
 async function derniere(jeton, cle) {
   const r = await fetch(boite() + "/" + (await sujet(jeton)) + "/json?poll=1&since=all", { cache: "no-store" });
-  if (!r.ok) throw new Error("boite " + r.status);
-  let meilleure = null;
+  if (!r.ok) { const e = new Error("boite"); e.statut = r.status; throw e; }
+  let meilleure = null, signees = 0;
   for (const ligne of (await r.text()).split("\n")) {
-    if (!ligne.trim()) continue;
-    let ev;
-    try { ev = JSON.parse(ligne); } catch (_e) { continue; }
+    if (!ligne.trim()) continue; let ev; try { ev = JSON.parse(ligne); } catch (_e) { continue; }
     if (ev.event !== "message" || typeof ev.message !== "string") continue;
-    const [c, s] = ev.message.split(".");
-    if (!c || !s) continue;
+    const [c, s] = ev.message.split("."); if (!c || !s) continue;
     let charge, bon;
     try {
       charge = octets(c);
       bon = await crypto.subtle.verify({ name: "Ed25519" }, cle, octets(s), charge);
     } catch (_e) { continue; }
     if (!bon) continue;
-    let m;
-    try { m = JSON.parse(new TextDecoder().decode(charge)); } catch (_e) { continue; }
+    let m; try { m = JSON.parse(new TextDecoder().decode(charge)); } catch (_e) { continue; }
     if (!Number.isFinite(m.t)) continue;
     if (typeof m.v === "string") {
       try { m.f = await vers(jeton, m.v); } catch (_e) { continue; }
     } else if (typeof m.a !== "string" || !ADRESSE.test(m.a)) continue;
+    signees++;
     if (!meilleure || m.t > meilleure.t) meilleure = m;
   }
+  note("lecture de la boîte : réponse " + r.status + ", " + signees + (signees > 1 ? " adresses signées" : " adresse signée"));
+  if (meilleure) note("signature vérifiée");
   return meilleure;
 }
 
-async function ouvre() {
-  clearTimeout(minuterie);
-  const morceaux = location.hash.slice(1).split(".");
-  const jeton = morceaux[0] || "", pub = morceaux[1] || "";
-  if (!/^[A-Za-z0-9_-]{20,64}$/.test(jeton) || !/^[A-Za-z0-9_-]{43}$/.test(pub)) {
-    dit("Ce lien est incomplet", "Recopiez le lien en entier, sans oublier la fin après le #.", false, false);
+function attendOuArrete(injoignable) {
+  if (essai >= PLAFOND) {
+    note("arrêt après " + PLAFOND + " essais");
+    if (injoignable) dit("Connexion impossible pour l'instant", "Vérifiez votre connexion à Internet, puis réessayez.", "err", true);
+    else dit("Toujours pas de réponse", "L'ordinateur qui partage est éteint ou sa connexion est coupée. Ce lien reste le même : réessayez quand il sera rallumé.", "err", true);
     return;
   }
-  dit("Ouverture des fichiers partagés…", "Un instant, on retrouve l'ordinateur qui les partage.", true, false);
+  const compte = "Essai " + essai + " sur " + PLAFOND;
+  if (injoignable) dit("Connexion impossible pour l'instant", "Vérifiez votre connexion à Internet. Nouvel essai toutes les quelques secondes.", "tourne", false, compte);
+  else dit("Reconnexion…", "L'ordinateur qui partage est éteint ou sa connexion est coupée. Ce lien reste le même : nouvel essai toutes les quelques secondes.", "tourne", false, compte);
+  minuterie = setTimeout(tente, REESSAI_MS);
+}
+
+async function tente() {
+  clearTimeout(minuterie);
+  const morceaux = location.hash.slice(1).split(".");
+  const jeton = morceaux[0] || "", pub = morceaux[1] || "", retour = morceaux[2] === "retour";
+  if (!/^[A-Za-z0-9_-]{20,64}$/.test(jeton) || !/^[A-Za-z0-9_-]{43}$/.test(pub)) {
+    note("lien incomplet"); dit("Ce lien est incomplet", "Recopiez le lien en entier, sans oublier la fin après le #.", "err", false);
+    return;
+  }
   let cle;
   try {
     cle = await crypto.subtle.importKey("raw", octets(pub), { name: "Ed25519" }, false, ["verify"]);
   } catch (_e) {
-    dit("Navigateur trop ancien", "Ce navigateur ne sait pas vérifier ce lien. Ouvrez-le dans un navigateur à jour.", false, false);
+    note("vérification des signatures indisponible"); dit("Navigateur trop ancien", "Ce navigateur ne sait pas vérifier ce lien. Ouvrez-le dans un navigateur à jour.", "err", false);
     return;
   }
-  frappeUneFois(jeton);
+  frappeUneFois(jeton); essai++;
+  if (retour && essai === 1) note("retour de l'ordinateur : partage inconnu de lui");
   try {
     const m = await derniere(jeton, cle);
-    if (m && m.f) { location.replace(enLigne() + "#" + m.f); return; }
-    if (m) { location.replace(m.a + "/p/" + jeton); return; }
-    if (await inscrit(pub)) { location.replace(enLigne() + "#b." + jeton + "." + pub); return; }
-    dit("L'ordinateur qui partage est éteint ou hors ligne",
-        "Ce lien reste le même : il remarchera dès que l'ordinateur sera rallumé et connecté. Nouvel essai automatique.",
-        false, true);
-  } catch (_e) {
-    dit("Connexion impossible pour l'instant",
-        "Vérifiez votre connexion à Internet. Nouvel essai automatique.", false, true);
+    if (m && m.f) { note("renvoi vers la page en ligne"); location.replace(enLigne() + "#" + m.f); return; }
+    if (m && retour) { note("adresse de l'ordinateur non suivie (elle vient de nous renvoyer ici)"); dit("Ce partage n'existe plus", "La personne qui partageait l'a retiré ou le lien a été recopié avec une faute. Demandez-lui un nouveau lien.", "err", false); return; } // GARDE-RETOUR
+    if (m) { note("renvoi vers l'ordinateur qui partage"); location.replace(m.a + "/p/" + jeton); return; }
+    if (await inscrit(pub)) { note("renvoi vers la page en ligne"); location.replace(enLigne() + "#b." + jeton + "." + pub); return; }
+    note("essai " + essai + " : rien dans la boîte");
+    attendOuArrete(false);
+  } catch (e) {
+    note("essai " + essai + " : " + (Number.isFinite(e.statut) ? "réponse " + e.statut : "aucune réponse"));
+    attendOuArrete(true);
   }
-  minuterie = setTimeout(ouvre, REESSAI_MS);
 }
 
-$("reessayer").addEventListener("click", ouvre);
-window.addEventListener("hashchange", ouvre);
-ouvre();
+function depuisZero() { essai = 0; tente(); }
+
+$("reessayer").addEventListener("click", () => {
+  note("nouvelle série d'essais demandée");
+  dit("Ouverture des fichiers partagés…", "Un instant, on retrouve l'ordinateur qui les partage.", "tourne", false);
+  depuisZero();
+});
+window.addEventListener("hashchange", depuisZero);
+tente();
 </script>
 </body></html>

@@ -7,7 +7,13 @@
 //    de 12 h) : la page relais envoie `#b.<jeton>.<clé du poste>` ; on lit
 //    l'INSCRIPTION du poste (à côté du relais, signée par sa clé), puis sa BOÎTE
 //    DURABLE (fichier public), puis l'entrée de ce lien, signée elle aussi.
-// Aucune signature fausse n'est suivie. OFFRE : estRenvoi, ouvreRenvoi, parBoite.
+// Aucune signature fausse n'est suivie.
+// MAQUETTE 3 (09/12/2026, Evan : « un loader qui fasse comme s'il y avait une maintenance
+// ou que le lien allait se reconnecter ») : ordinateur éteint, tunnel fermé ou réseau
+// coupé = « Reconnexion… » qui réessaie seule (`reconnecte`), puis abandon propre ; le
+// journal (`note`, `journal`) suit la visite d'une page à l'autre (relais compris) et
+// ne garde que des FAITS : jamais d'adresse, de jeton, de clé ni de code.
+// OFFRE : estRenvoi, ouvreRenvoi, parBoite, reconnecte, note, journal, oublieJournal.
 
 const sub = globalThis.crypto.subtle;
 const txt = new TextEncoder();
@@ -78,4 +84,45 @@ export async function parBoite(jeton, pub, relais, lit) {
   if (!m) return null;
   if (typeof m.v === "string") return { f: await versEnLigne(jeton, m.v) };
   return m.p ? { pc: true } : null;
+}
+
+// LE JOURNAL D'UNE VISITE : heure + fait, 40 lignes, en stockage de session (`dos-*`,
+// gardé par la purge de garde.js) pour survivre aux allers-retours avec la page relais.
+const JOURNAL = "dos-journal", ESSAIS = "dos-essais";
+const lu = (k, d) => { try { return JSON.parse(sessionStorage.getItem(k)) ?? d; } catch { return d; } };
+const ecrit = (k, v) => { try { sessionStorage.setItem(k, JSON.stringify(v)); } catch { /* privé */ } };
+
+export function note(fait) {
+  const d = new Date(), h = [d.getHours(), d.getMinutes(), d.getSeconds()]
+    .map((n) => String(n).padStart(2, "0")).join(":");
+  ecrit(JOURNAL, [...lu(JOURNAL, []), h + "  " + String(fait).slice(0, 120)].slice(-40));
+}
+export const journal = () => lu(JOURNAL, []);
+export function oublieJournal() {
+  try { sessionStorage.removeItem(JOURNAL); sessionStorage.removeItem(ESSAIS); } catch { /* */ }
+}
+
+// Les passages par la page relais déjà faits pendant cette visite (boucle bornée).
+export function passages(ajoute = 0) {
+  const n = Number(lu(ESSAIS, 0)) + ajoute;
+  if (ajoute) ecrit(ESSAIS, n);
+  return n;
+}
+
+// « Reconnexion… » : `essai()` rend vrai quand c'est revenu ; toutes les `pas` ms,
+// `max` fois au plus, puis `abandon()`. `montre(n)` dit l'essai en cours. Rend un arrêt.
+export function reconnecte({ essai, montre, abandon, pas = 4000, max = 30 }) {
+  let n = 0, fini = false, t = 0;
+  const tour = async () => {
+    if (fini) return;
+    n++;
+    montre(n);
+    let ok = false;
+    try { ok = await essai(n); } catch (e) { note("essai " + n + " : " + (typeof e === "string" ? e : "échec")); }
+    if (fini || ok) return;
+    if (n >= max) { fini = true; return abandon(); }
+    t = setTimeout(tour, pas);
+  };
+  t = setTimeout(tour, 0);
+  return () => { fini = true; clearTimeout(t); };
 }

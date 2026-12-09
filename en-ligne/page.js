@@ -2,8 +2,7 @@
 // un, ouvrir l'index, montrer la liste (dossiers compris), télécharger.
 // POURQUOI : le partage « En ligne » marche PC éteint ; la page publique fait
 // tout dans le navigateur du receveur, sans compte et sans nom de service.
-// Échéance : refusée ici même si l'espace n'a pas encore été purgé.
-// Visites et téléchargements : un coup frappé sur la boîte, lu par le PC.
+// Échéance refusée ici même avant la purge ; visites frappées sur la boîte, lues par le PC.
 // n°535 : un lien basculé suit son aiguillage (aiguille.js) : renvoi vers le PC,
 // ou lien du PC lu dans la boîte durable du poste (`#b.<jeton>.<clé>`).
 // n°548 : le code ne passe QUE par `garde.js` (verrou + garde-fou, voir son
@@ -15,7 +14,12 @@
 // CONSOMME : noyau.js, vue.js, garde.js, minis.js, minis_ici.js, genres.js, voir.js, charge.js,
 // aiguille.js, sw.js (service worker), le JSON `#reglages` (adresse de
 // l'espace, clé de page, boîte) et les fonctions classiques `son`, `dosOk`,
-// `armePave(rendu)`, `intro` (anime.js, tirées de la page servie).
+// `armePave(rendu)`, `dosFeuille`, `dosRideau`, `dosLeve` (anime.js, tirées de la page servie).
+// MAQUETTE 3 / n°662 : le rideau « Code validé » entre dans la MÊME tâche que
+// l'acceptation du code (`rendu`) ; VERROU au seul point où la liste devient visible
+// (`montre`) : un code tout juste accepté sans rideau en reçoit un AVANT la liste ;
+// `pose` le libère une fois la page posée dessous. États propres (supprimé, expiré,
+// bloqué, ordinateur muet) en feuille, « Reconnexion… » qui réessaie seule (aiguille.js).
 
 import * as W from "./voie.js";
 import * as N from "./noyau.js";
@@ -41,14 +45,19 @@ const url = (id) => `${R.api}/drive/v3/files/${encodeURIComponent(id)}?alt=media
 
 function pose(html, classe) {
   sortVoir();
-  main.className = classe || "carte";
+  main.className = classe || "t-page";
   corps.innerHTML = html;
+  dosLeve();                                   // n°662 : la page est dessous, le rideau peut partir
   corps.querySelectorAll(".reessayer").forEach((b) => b.addEventListener("click", () => {
     son("frappe");
+    A.oublieJournal();
     G.aNeuf(b);   // n°660 : tout remis à neuf, puis le lien relu
   }));
 }
 
+// Un état en feuille, avec le journal de la visite sous « Détails » quand il sert.
+const etat = (cle, avecJournal) => { arret(); pose(V.etat(cle, avecJournal ? A.journal() : [])); };
+const ATTENTE = (n) => pose(V.etat("attente", [], "", ` Essai ${n}.`));
 
 async function frappe(quoi) {
   try {
@@ -67,38 +76,54 @@ async function litIndex(id) {
   return new Uint8Array(await r.arrayBuffer());
 }
 
-let attente = 0;
+let arret = () => {}, valide = false;
 const versRelais = (l) => location.replace(R.relais + "#" + l);
 
+// Ordinateur éteint ou tunnel fermé : « Reconnexion… » qui relit la boîte toutes les 4 s,
+// puis repasse par la page relais (3 fois au plus par visite), puis abandon propre.
 async function parBoite(m) {
   pose(`<div class="charge" role="status">Ouverture du partage…</div>`);
-  let r;
-  try { r = await A.parBoite(m[1], m[2], R.relais, (id) => fetch(url(id), { credentials: "omit", cache: "no-store" })); }
-  catch (e) { return pose(V.message(typeof e === "string" ? e : "reseau")); }
-  if (r && r.f) return location.replace("#" + r.f);
-  pose(V.message("eteint"));
-  clearTimeout(attente);
-  attente = setTimeout(() => versRelais(m[1] + "." + m[2]), 20000);
+  const lit = (id) => fetch(url(id), { credentials: "omit", cache: "no-store" });
+  arret = A.reconnecte({ max: 5, montre: ATTENTE, async essai(n) {
+    const r = await A.parBoite(m[1], m[2], R.relais, lit);
+    if (r && r.f) { A.note("aiguillage trouvé"); location.replace("#" + r.f); return true; }
+    A.note(r && r.pc ? `le partage vit sur l'ordinateur, il ne répond pas (essai ${n})`
+      : `aucune inscription lisible (essai ${n})`);
+    return false;
+  }, abandon() {
+    if (A.passages() >= 3) { A.note("abandon après 3 passages par la page relais"); return etat("eteint", true); }
+    A.passages(1);
+    A.note("nouvel essai par la page relais");
+    versRelais(m[1] + "." + m[2]);
+  } });
 }
 
 async function debut() {
-  clearTimeout(attente);
+  arret();
   partage = null;
   G.purge();
   const b = /^#b\.([A-Za-z0-9_-]{20,64})\.([A-Za-z0-9_-]{43})$/.exec(location.hash);
   if (b) return parBoite(b);
   const l = N.lien(location.hash);
-  if (!l) return pose(V.message("lien"));
+  if (!l) return etat("lien");
   pose(`<div class="charge" role="status">Ouverture du partage…</div>`);
   let octets;
-  try { octets = await litIndex(l.index); } catch (r) { return pose(V.message(r)); }
+  try { octets = await litIndex(l.index); } catch (r) {
+    A.note("index du partage : " + r);
+    if (r !== "reseau") return etat(r === "introuvable" ? "supprime" : r, r === "bloque");
+    // Réseau coupé : « Reconnexion… », puis abandon propre avec le journal.
+    arret = A.reconnecte({ montre: ATTENTE, abandon: () => etat("reseau", true),
+      essai: async () => { await litIndex(l.index); debut(); return true; } });
+    return;
+  }
+  A.oublieJournal();
   if (A.estRenvoi(octets)) {
     try { return versRelais(await A.ouvreRenvoi(l.racine, octets)); }
-    catch { return pose(V.message("lien")); }
+    catch { return etat("lien"); }
   }
   if (!l.chiffres) {
     try { return ouvre(l, await G.ouvreSansCode(l, octets)); }
-    catch { return pose(V.message("lien")); }
+    catch { return etat("lien"); }
   }
   let non = false;
   try { non = !!sessionStorage.getItem("dos-non"); sessionStorage.removeItem("dos-non"); } catch { /* */ }
@@ -109,8 +134,8 @@ async function debut() {
 // tapés à `garde.ouvreAvecCode`, de main en main, en mémoire (VERROU n°548).
 function demandeCode(l, octets, refuse) {
   const h = V.pave(l.chiffres, refuse);
-  if (!h) return pose(V.message("lien"));
-  pose(h, "carte pavepage");
+  if (!h) return etat("lien");
+  pose(h, "t-page pavepage");
   armePave(async (chiffres) => {
     let ouvert;
     try { ouvert = await G.ouvreAvecCode(l, chiffres, octets); }
@@ -121,12 +146,14 @@ function demandeCode(l, octets, refuse) {
       return setTimeout(() => location.reload(), 300);
     }
     try { sessionStorage.setItem("dos-code", "1"); } catch { /* sans stockage */ }
+    valide = true;
+    dosRideau("dos-valide", V.G.rideau);         // n°662 : même tâche que l'acceptation
     ouvre(l, ouvert);
   });
 }
 
 async function ouvre(l, { k, index }) {
-  if (index.expire && index.expire <= Date.now() / 1000) return pose(V.message("expire"));
+  if (index.expire && index.expire <= Date.now() / 1000) return etat("expire");
   // Un dossier partagé s'ouvre DEDANS, comme sur la page servie par le PC.
   const pre = index.nom + "/";
   if (index.elements.length && index.elements.every((el) => el.p.startsWith(pre)))
@@ -140,8 +167,8 @@ async function ouvre(l, { k, index }) {
   const attendues = M.charge(partage, url).then((m) => { paquetLu = true; return m; });
   minis = await Promise.race([attendues, new Promise((ok) => setTimeout(() => ok(null), ATTENTE_MINIS))])
     || new Map();
+  if (!valide && dosPremiere()) dosRideau("dos-intro", V.G.rideau);   // même tâche que la liste
   montre();
-  intro();
   if (!paquetLu) attendues.then((m) => {
     if (!G.prouve(partage)) return;
     m.forEach((src, n) => minis.set(n, src));
@@ -153,41 +180,22 @@ async function ouvre(l, { k, index }) {
 // GARDE-FOU n°575 : ce que le paquet n'a pas apporté, le navigateur le fait.
 const ici = () => { if (paquetLu && G.prouve(partage)) complete(corps, partage, url, minis, G.prouve); };
 
-function contenu(chemin) {
-  const avant = chemin ? chemin + "/" : "";
-  const fichiers = [], dossiers = new Map();
-  for (const el of partage.index.elements) {
-    if (!el.p.startsWith(avant)) continue;
-    const reste = el.p.slice(avant.length);
-    if (!reste.includes("/")) { fichiers.push(el); continue; }
-    const nom = reste.split("/")[0];
-    const d = dossiers.get(nom) || { dossier: true, nom, chemin: avant + nom, n: 0, octets: 0 };
-    d.n++; d.octets += el.t;
-    dossiers.set(nom, d);
-  }
-  const ordre = (a, b) => a.localeCompare(b, "fr", { numeric: true, sensitivity: "base" });
-  return [...[...dossiers.values()].sort((a, b) => ordre(a.nom, b.nom)),
-    ...fichiers.sort((a, b) => ordre(a.p, b.p))];
-}
-
-function sous(chemin) {
-  const avant = chemin ? chemin + "/" : "";
-  return partage.index.elements.filter((el) => el.p.startsWith(avant));
-}
+const contenu = (chemin) => N.contenu(partage.index.elements, chemin);
+const sous = (chemin) => N.sous(partage.index.elements, chemin);
 
 function montre() {
   if (!G.prouve(partage)) return G.purge("liste demandée sans preuve");   // VERROU n°548
+  if (valide && !document.documentElement.classList.contains("dos-valide")) {      // VERROU n°662
+    console.warn("[garde n°662] code accepté sans rideau : posé avant la liste");
+    dosRideau("dos-valide", V.G.rideau);
+  }
+  valide = false;
   const { index } = partage, tous = index.elements;
   if (tous.length === 1 && !tous[0].p.includes("/")) {
     pose(V.accueil(tous[0], index.expire, minis.get(tous[0].n)));
   } else {
-    const octets = tous.reduce((s, el) => s + el.t, 0);
-    const bouton = dossier ? `<button class="principal" type="button" data-d="${V.esc(dossier)}">Télécharger ce dossier</button>`
-      : `<button class="principal" type="button" data-d="">Télécharger tout</button>`;
-    pose(V.entete(index.nom, tous.length, octets, index.expire, index.total) +
-      `<form autocomplete="off">${V.fil(index.nom, dossier)}${bouton}<ul>${contenu(dossier).map((el) =>
-        V.ligne(el, minis.get(el.n))).join("")}</ul></form>`,
-    "carte liste");
+    const ici = contenu(dossier), octets = (dossier ? sous(dossier) : tous).reduce((s, el) => s + el.t, 0);
+    pose(V.liste(index, dossier, ici.map((el) => V.ligne(el, minis.get(el.n))), octets), "t-page liste");
   }
   corps.querySelectorAll("a[data-d]").forEach((a) => a.addEventListener("click", (e) => {
     e.preventDefault();
@@ -219,14 +227,14 @@ const ctx = () => ({ partage, url, main, corps, minis, frappe, refus: ditRefus,
   retour: () => (G.prouve(partage) ? montre() : debut()),
   telecharge: (els, b) => lance(els, null, b) });
 
+// Un téléchargement refusé : la feuille dit pourquoi, « Réessayer » le relance, « Détails ».
 function ditRefus(b, raison) {
-  const vieux = corps.querySelector(".refus");
-  if (vieux) vieux.remove();
-  b.closest("form").insertAdjacentHTML("beforeend", V.refus(N.PHRASES[raison] || N.PHRASES.reseau));
-  corps.querySelector(".refus .reessayer").addEventListener("click", () => {
-    corps.querySelector(".refus").remove();
-    b.click();
-  });
+  if (raison === "introuvable") raison = partage && partage.index.total ? "total" : "fini";   // jamais « Lien inconnu »
+  const [titre, texte] = V.G.textes[raison] || V.G.textes.reseau;
+  A.note("téléchargement : " + raison);
+  DOSJ.splice(0, DOSJ.length, ...A.journal());
+  dosFeuille(raison === "bloque" ? "pause" : "err", titre, texte,
+    [["Fermer", dosFerme], ["Réessayer", () => { dosFerme(); b.click(); }, 1]], 1);
 }
 
 window.addEventListener("hashchange", debut);

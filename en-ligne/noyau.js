@@ -4,7 +4,8 @@
 // du lien et n'est jamais envoyée. Même format que `songenuage/chiffre.py`
 // (prouvé par `banc-nuage --page`, qui déchiffre sous node des fichiers
 // chiffrés par Python). Module sans dépendance : page, service worker et banc.
-// OFFRE : lien, cle, cleElement, ouvreJson, ouvreIndex, dechiffreur, raison, lisible.
+// OFFRE : lien, cle, cleElement, ouvreJson, ouvreIndex, dechiffreur, raison, lisible,
+// contenu (ce qu'un dossier montre : sous-dossiers puis fichiers), sous (tout ce qu'il contient).
 
 const sub = globalThis.crypto.subtle;
 const txt = new TextEncoder();
@@ -125,4 +126,27 @@ export function lisible(o) {
   let i = 0;
   while (o >= 1000 && i < u.length - 1) { o /= 1000; i++; }
   return (i ? o.toFixed(1).replace(".", ",") : String(Math.floor(o))) + " " + u[i];
+}
+
+// Ce que montre le dossier `chemin` de l'index : ses sous-dossiers (comptés), puis ses fichiers.
+export function contenu(elements, chemin) {
+  const avant = chemin ? chemin + "/" : "";
+  const fichiers = [], dossiers = new Map();
+  for (const el of elements) {
+    if (!el.p.startsWith(avant)) continue;
+    const reste = el.p.slice(avant.length);
+    if (!reste.includes("/")) { fichiers.push(el); continue; }
+    const nom = reste.split("/")[0];
+    const d = dossiers.get(nom) || { dossier: true, nom, chemin: avant + nom, n: 0, octets: 0 };
+    d.n++; d.octets += el.t;
+    dossiers.set(nom, d);
+  }
+  const ordre = (a, b) => a.localeCompare(b, "fr", { numeric: true, sensitivity: "base" });
+  return [...[...dossiers.values()].sort((a, b) => ordre(a.nom, b.nom)),
+    ...fichiers.sort((a, b) => ordre(a.p, b.p))];
+}
+
+export function sous(elements, chemin) {
+  const avant = chemin ? chemin + "/" : "";
+  return elements.filter((el) => el.p.startsWith(avant));
 }
