@@ -125,31 +125,31 @@ async function debut() {
     try { return ouvre(l, await G.ouvreSansCode(l, octets)); }
     catch { return etat("lien"); }
   }
-  let non = false;
-  try { non = !!sessionStorage.getItem("dos-non"); sessionStorage.removeItem("dos-non"); } catch { /* */ }
-  demandeCode(l, octets, non);
+  try { sessionStorage.removeItem("dos-non"); } catch { /* ancien refus par rechargement */ }
+  demandeCode(l, octets, false);
 }
 
-// Le pavé n'a ni champ ni formulaire envoyable : `armePave` rend les chiffres
-// tapés à `garde.ouvreAvecCode`, de main en main, en mémoire (VERROU n°548).
 function demandeCode(l, octets, refuse) {
   const h = V.pave(l.chiffres, refuse);
   if (!h) return etat("lien");
   pose(h, "t-page pavepage");
-  armePave(async (chiffres) => {
+  window.dosRepave = () => { G.purge("refus après ouverture"); partage = null; demandeCode(l, octets, true); };
+  // n°662 l.12 : le pavé RESTE (comète) pendant la vérification ; faux = `non()` sur place.
+  armePave(async (chiffres, non) => {
     let ouvert;
     try { ouvert = await G.ouvreAvecCode(l, chiffres, octets); }
-    catch {
-      // Comme la page servie : la page se recharge et dit « Ce n'est pas le bon code ».
-      G.purge("code refusé");
-      try { sessionStorage.setItem("dos-non", "1"); } catch { /* */ }
-      return setTimeout(() => location.reload(), 300);
-    }
-    try { sessionStorage.setItem("dos-code", "1"); } catch { /* sans stockage */ }
-    valide = true;
-    dosRideau("dos-valide", V.G.rideau);         // n°662 : même tâche que l'acceptation
-    ouvre(l, ouvert);
+    catch { G.purge("code refusé"); return non(); }
+    ouvreValide(l, ouvert);
   });
+}
+
+// VERROU n°662 l.12 : SEUL passage du pavé à la page ouverte, avec l'index déchiffré par ce code.
+function ouvreValide(l, ouvert) {
+  if (!G.prouve({ l, ...ouvert }) || !document.querySelector("form[data-pave]")) return console.warn("[garde n°662] ouverture sans code confirmé : refusée");
+  try { sessionStorage.setItem("dos-code", "1"); } catch { /* sans stockage */ }
+  valide = true;
+  dosRideau("dos-valide", V.G.rideau);         // n°662 : même tâche que l'acceptation
+  ouvre(l, ouvert);
 }
 
 async function ouvre(l, { k, index }) {
