@@ -7,7 +7,7 @@
 // visionneuse, voir.js) ; la tuile d'attente `span.im[data-t]` reçoit sa
 // miniature en place (minis.js) ; pas de pavé à lettres en ligne.
 // MAQUETTE 3 (09/12/2026) : en-tête marque + pilule, grille de cartes (`ul.cartes`
-// fondue dans `.grille` : chaque `li` reste une carte), carte « au total », pavé et
+// fondue dans `.grille` : chaque `li` reste une carte), pavé et
 // états dans la FEUILLE de la page servie, sur des cartes fausses floues.
 // OFFRE : tuile, image, tete, liste, ligne, accueil, pave, etat, message, refus,
 // restant, date, esc, phraseAttente, texteDe.
@@ -105,14 +105,14 @@ export function fil(nom, chemin) {
   return `<nav class="fil" aria-label="Emplacement">${liens.join(" <span>›</span> ")}</nav>`;
 }
 
-// La page d'un groupe : en-tête, fil, grille des cartes, carte « au total » en dernier.
+// En-tête (poids discret près de la pilule), fil, grille des cartes (n°662 l.16).
 export function liste(index, dossier, lignes, octets) {
   const n = lignes.length;
   const bouton = dossier ? pilule(dossier, "Télécharger ce dossier") : pilule("", "Tout télécharger");
   return `<form autocomplete="off">${tete(`${pluriel(n, "élément")} à télécharger`,
-    sousTitre(index.expire, index.total), bouton)}${fil(index.nom, dossier)}` +
-    `<div class="grille"><ul class="cartes">${lignes.join("")}</ul><div class="total-t"><div>` +
-    `<b>${esc(lisible(octets))}</b><span>au total</span></div></div></div></form>`;
+    sousTitre(index.expire, index.total),
+    (octets ? `<span class="poids">${esc(lisible(octets))}</span>` : "") + bouton)}${fil(index.nom, dossier)}` +
+    `<div class="grille"><ul class="cartes">${lignes.join("")}</ul></div></form>`;
 }
 
 // La page d'un fichier seul : la carte sous l'en-tête et son bouton « Télécharger ».

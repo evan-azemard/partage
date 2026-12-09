@@ -103,11 +103,18 @@ function texteALire(manquants) {
 
 // entrees : [{nom, taille, date, flux: () => Promise<ReadableStream>}] ; chaque flux doit
 // rendre exactement `taille` octets. o : {essais, base, alea, attend, rate} (banc : injectés).
+// n°662 l.11 : `o.signal` (arrêt demandé par la croix) : plus AUCUN essai ni pause, le flux
+// lève « arrete » ; `cancel()` (navigateur qui abandonne) clôt la boucle de même.
 export function zipFlux(entrees, force = false, o = {}) {
   const z = zip64(entrees, force), PLEIN = 0xffffffff, version = z ? 45 : 20;
   const essais = o.essais || ESSAIS, base = o.base ?? BASE, alea = o.alea || Math.random;
   const attend = o.attend || dort, central = [], manquants = [];
   let i = 0, pos = 0, fin = false;
+  const arrete = () => fin === "arrete" || (o.signal && o.signal.aborted);
+  const halte = () => zfaute("arrete", "arrêt demandé");
+  // Une pause entre deux essais, abrégée par l'arrêt (rien ne reste en attente).
+  const patiente = (ms) => (o.signal ? Promise.race([attend(ms), new Promise((ok) =>
+    o.signal.addEventListener("abort", ok, { once: true }))]) : attend(ms));
 
   // Une entrée : en-tête local posé au premier octet, données, descripteur, fiche centrale.
   async function un(sortie, e, rang) {
@@ -124,6 +131,7 @@ export function zipFlux(entrees, force = false, o = {}) {
     };
     for (let k = 1; k <= essais; k++) {
       let lecteur = null;
+      if (arrete()) throw halte();                     // VERROU l.11 : aucun essai après l'arrêt
       try {
         lecteur = (await e.flux()).getReader();
         let lu = 0;
@@ -153,9 +161,10 @@ export function zipFlux(entrees, force = false, o = {}) {
         return;
       } catch (x) {
         if (lecteur) lecteur.cancel().catch(() => {});
+        if (arrete()) throw halte();                   // un arrêt n'est jamais un raté à réessayer
         err = normalise(x);
         if (err.raison === "introuvable" || k === essais) break;
-        await attend(pause(err, k, base, alea));
+        await patiente(pause(err, k, base, alea));
       }
     }
     manquants.push({ i: rang + 1, nom: e.nom, statut: err.statut || 0, raison: err.raison });
@@ -194,6 +203,7 @@ export function zipFlux(entrees, force = false, o = {}) {
       }
       termine(sortie);
     },
+    cancel() { fin = "arrete"; },
   });
   return Object.assign(flux, { manquants });
 }

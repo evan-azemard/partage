@@ -12,13 +12,20 @@
 // n°660 : la VOIE est choisie par `voie.js` (verrou : les navigateurs à moteur WebKit passent
 // par la mémoire, en archives bornées) ; `suit` est le garde-fou qui reprend par la
 // mémoire un téléchargement que le service worker n'a pas reçu ou a vu interrompu.
+// n°662 l.11 (Evan : « il manque une croix pour stopper le téléchargement en cours ») : la croix
+// de `barre` (et Échap) ARRÊTE pour de bon : `suivi.arret` (AbortController) coupe les lectures
+// de la voie mémoire, « arrete » coupe celles du service worker (accusé attendu, renvoyé sinon :
+// GARDE-FOU `confirme`) ; l'anneau part en glissant, « Téléchargement arrêté » s'efface, le bouton
+// revient tel qu'avant. VERROU `vif` : après l'arrêt, plus aucun refus, bilan, signalement,
+// reprise ni fichier offert (un arrêt n'est jamais une erreur).
 // OFFRE : ident, prepare, telecharge, barre, clair.
-// CONSOMME : cleElement, dechiffreur, lisible, raison (noyau.js), zipFlux,
+// CONSOMME : croix, retire, confirme (arret.js), cleElement, dechiffreur, lisible, raison (noyau.js), zipFlux,
 // zipTaille (zip.js), `dosOk`, `dosFeuille`, `dosFerme`, `DOSF` (anime.js).
 
 import * as N from "./noyau.js";
 import { zipFlux, zipTaille } from "./zip.js";
 import * as W from "./voie.js";
+import { croix, retire, confirme } from "./arret.js";
 
 const GARDE_MS = 12000;          // n°660 : délai pour que le service worker reçoive le lien
 
@@ -57,7 +64,11 @@ export function barre(ici, verbe, nom, total, feuille = false) {
   dit(0);
   pose(z);
   // `reste` : combien de temps « C'est arrivé » se lit (0 : la visionneuse montre déjà le fichier).
-  return { dit, z, fin(ok, reste = 2500) {
+  let echap = null;
+  const lache = () => { if (echap) removeEventListener("keydown", echap, true); echap = null; };
+  return { dit, z, croix: (fn) => croix(z, fn, (e) => { echap = e; }), retire: (b) => { lache(); retire(z, b); },
+    fin(ok, reste = 2500) {
+    lache();
     if (!ok || !feuille) return void setTimeout(() => z.remove(), ok ? reste : 0);
     dit(total);
     if (!z.isConnected) return;                       // la personne a déjà fermé la feuille
@@ -79,14 +90,23 @@ export function telecharge(o) {
   const sw = W.flux() && navigator.serviceWorker.controller;      // VERROU n°660
   const id = ident();
   const suivi = barre(b, "Téléchargement", nom, total, true);
+  suivi.arret = new AbortController();
+  const vif = (f) => (...a) => (suivi.arret.signal.aborted ? undefined : f(...a));   // VERROU l.11
+  suivi.croix(() => {
+    if (suivi.arret.signal.aborted) return;
+    suivi.arret.abort();
+    if (sw) confirme(sw, id);
+    suivi.retire(b);
+  });
   let demande = null, attendu = null;
   const reprise = (pourquoi) => {                                 // GARDE-FOU n°660
+    if (suivi.arret.signal.aborted) return;
     W.retient(pourquoi);
-    const d = () => enMemoire(demande, b, suivi, refus, max);
+    const d = () => enMemoire(demande, b, suivi, vif(refus), max, o);
     if (demande) d(); else attendu = d;
   };
   if (sw) {
-    suit(id, b, suivi, refus, reprise);
+    suit(id, b, suivi, vif(refus), reprise, o);
     // Une NAVIGATION dans le geste (un lien `download` ne passe pas par le service
     // worker de tous les navigateurs) : la réponse est une pièce jointe, la page reste.
     const a = Object.assign(document.createElement("a"), { href: "dl/" + id, hidden: true });
@@ -95,29 +115,38 @@ export function telecharge(o) {
     a.remove();
   }
   prepare(partage, url, els, base).then((elements) => {
+    if (suivi.arret.signal.aborted) return;
     frappe("t");
     demande = { type: "prepare", id, zip: groupe !== null, elements, nom };
     if (attendu) attendu();
     else if (sw) sw.postMessage(demande);
-    else enMemoire(demande, b, suivi, refus, max);
+    else enMemoire(demande, b, suivi, vif(refus), max, o);
   });
 }
 
 // GARDE-FOU n°660 : le service worker doit dire « reçu » dans les 12 s ; un flux
 // jamais reçu, ou coupé avant la fin (« coupe »), repart par la mémoire, une fois.
-function suit(id, b, suivi, refus, reprise) {
+// n°15 : « Réessayer le fichier manquant » relance QUE les ratés (un seul : sans archive).
+const relance = (o) => (els) => telecharge({ ...o, els, groupe: els.length === 1 ? null : o.groupe });
+
+function suit(id, b, suivi, refus, reprise, o) {
   let recu = false, fini = false;
   const stop = () => { fini = true; navigator.serviceWorker.removeEventListener("message", ecoute); };
   const minuterie = setTimeout(() => { if (!recu && !fini) { stop(); reprise("lien jamais reçu"); } }, GARDE_MS);
   const ecoute = (e) => {
     const m = e.data;
     if (!m || m.id !== id) return;
+    if (suivi.arret.signal.aborted) { clearTimeout(minuterie); return void stop(); }   // VERROU l.11
     if (m.type === "recu") recu = true;
     if (m.type === "avance") { recu = true; suivi.dit(m.octets); }
     if (m.type === "coupe") { clearTimeout(minuterie); stop(); reprise("flux interrompu"); }
     if (m.type === "fini" || m.type === "erreur") {
       clearTimeout(minuterie);
       stop();
+      if (m.type === "fini" && W.manque(m, o.els.length).length) {   // n°15 : archive partielle
+        suivi.fin(false);
+        return void W.bilan(m, o, b, relance(o));
+      }
       suivi.fin(m.type === "fini");
       if (m.type === "fini") dosOk(b); else refus(b, m.raison);
     }
@@ -126,11 +155,12 @@ function suit(id, b, suivi, refus, reprise) {
 }
 
 // Le clair d'un élément, compté (progression) ; lève une raison si l'espace refuse.
-export async function clair(el, compte) {
+// `signal` (l.11) : l'arrêt coupe la demande ET la lecture du corps.
+export async function clair(el, compte, signal) {
   let r;
-  try { r = await fetch(el.url, { credentials: "omit", cache: "no-store" }); }
-  catch { throw "reseau"; }
-  if (!r.ok) throw N.raison(r.status, await r.text().catch(() => ""));
+  try { r = await fetch(el.url, { credentials: "omit", cache: "no-store", signal }); }
+  catch { throw signal && signal.aborted ? "arrete" : "reseau"; }
+  if (!r.ok) throw N.raison(r.status, await r.text().catch(() => ""), r.headers.get("Content-Type") || "");
   return r.body.pipeThrough(N.dechiffreur(el.cle)).pipeThrough(new TransformStream({
     transform(m, s) { compte(m.length); s.enqueue(m); } }));
 }
@@ -139,22 +169,34 @@ export async function clair(el, compte) {
 // déchiffré en mémoire puis offert. Une archive ne dépasse JAMAIS `max` octets
 // (VERROU : `decoupe`, puis refus d'en bâtir une plus grosse) : au-delà, plusieurs
 // archives « Nom (i sur n).zip », l'une après l'autre. Plus lent, jamais faux.
-async function enMemoire(d, b, suivi, refus, max = W.max()) {
+async function enMemoire(d, b, suivi, refus, max = W.max(), o = null) {
   let n = 0;
+  const manquants = [], signal = suivi.arret && suivi.arret.signal;   // n°15 : rang 1…n ; l.11
+  const vit = () => { if (signal && signal.aborted) throw "arrete"; };
   const compte = (k) => suivi.dit(n += k);
   try {
     const parts = d.zip ? W.decoupe(d.elements, max) : [d.elements];
     for (let i = 0; i < parts.length; i++) {
+      vit();
       const els = parts[i], nom = W.nomPartie(d.nom, i, parts.length);
       if (d.zip && els.length > 1 && els.reduce((s, el) => s + el.t, 0) > max) throw "trop";
       suivi.z.dataset.nom = nom;
       const flux = d.zip ? zipFlux(els.map((el) => ({ nom: el.nom, taille: el.t, date: el.d,
-        flux: () => clair(el, compte) }))) : await clair(els[0], compte);
-      offre(await new Response(flux).blob(), nom);
+        flux: () => clair(el, compte, signal) })), false, { signal, rate: (m) => manquants.push(...m.map((x) =>
+        ({ ...x, i: x.i + d.elements.indexOf(els[0]) }))) }) : await clair(els[0], compte, signal);
+      const blob = await new Response(flux).blob();
+      vit();                                        // VERROU l.11 : jamais un fichier après l'arrêt
+      offre(blob, nom);
+    }
+    vit();
+    if (o && W.manque({ manquants }, o.els.length).length) {
+      suivi.fin(false);
+      return void W.bilan({ manquants }, o, b, relance(o));
     }
     suivi.fin(true);
     dosOk(b);
   } catch (r) {
+    if (signal && signal.aborted) return;           // l.11 : l'arrêt n'est pas une erreur
     suivi.fin(false);
     refus(b, typeof r === "string" ? r : "reseau");
   }

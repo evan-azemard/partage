@@ -3,8 +3,9 @@
 // passe QUE par garde.js ; n°575 genres.js (VERROU), minis_ici.js (GARDE-FOU). n°662 : rideau « Code
 // validé » dans la MÊME tâche que le code accepté (VERROU dans `montre`, libéré par `pose`) ; l.14 :
 // du code à la liste, la comète et sa phrase (dosAttente, emplacements, fondu), VERROU dans `pose`
-// (aucun écran sans carte, feuille ni comète pendant un chargement) ; l.16 : `pose` remonte en haut.
-// CONSOMME : noyau, vue, garde, minis, minis_ici, genres, voir, charge, aiguille, signale, voie, sw.js,
+// (aucun écran sans carte, feuille ni comète pendant un chargement) ; l.16 : `pose` remonte en haut ;
+// l.10 : le pavé de la tête de page repris et armé dès la 1re image (pave_tete.js).
+// CONSOMME : pave_tete, noyau, vue, garde, minis, minis_ici, genres, voir, charge, aiguille, signale, voie, sw.js,
 // `#reglages`, et anime.js (son, dosOk, armePave, dosFeuille, dosRideau, dosLeve, dosAttente…, dosHaut).
 
 import * as W from "./voie.js";
@@ -16,6 +17,7 @@ import { voir, sortVoir } from "./voir.js";
 import { telecharge } from "./charge.js";
 import * as A from "./aiguille.js";
 import { normalise } from "./genres.js";
+import { prePave } from "./pave_tete.js";
 import { complete } from "./minis_ici.js"; import { erreur as signale } from "./signale.js";   // n°662 livrable 8
 
 const R = JSON.parse(document.getElementById("reglages").textContent);
@@ -56,12 +58,8 @@ async function frappe(quoi) {
   } catch { /* une visite non comptée ne bloque jamais le receveur */ }
 }
 
-async function litIndex(id) {
-  let r;
-  try { r = await fetch(url(id), { credentials: "omit", cache: "no-store" }); }
-  catch { throw "reseau"; }
-  if (!r.ok) throw N.raison(r.status, await r.text().catch(() => ""));
-  return new Uint8Array(await r.arrayBuffer());
+async function litIndex(id) {          // n°17 : délai borné, statut et type notés au journal
+  return N.lit(url(id), (f) => A.note("index du partage : " + f));
 }
 
 let arret = () => {}, valide = false;
@@ -94,13 +92,16 @@ async function debut() {
   if (b) return parBoite(b);
   const l = N.lien(location.hash); idx = l ? l.index : "";
   if (!l) return etat("lien");
-  pose(`<div class="charge" role="status">Ouverture du partage…</div>`);
+  try { sessionStorage.removeItem("dos-non"); } catch { /* ancien refus par rechargement */ }
+  const pre = !!l.chiffres && prePave(l.chiffres, corps, main, V.pave(l.chiffres, false)), lu = litIndex(l.index);
+  if (pre) { dosHaut(); demandeCode(l, lu.catch(() => new Promise(() => {})), false, true); }   // l.10
+  else pose(`<div class="charge" role="status">Ouverture du partage…</div>`);
   let octets;
-  try { octets = await litIndex(l.index); } catch (r) {
+  try { octets = await lu; } catch (r) {
     A.note("index du partage : " + r);
-    if (r !== "reseau") return etat(r === "introuvable" ? "supprime" : r, r === "bloque");
+    if (!A.reessayable(r)) return etat(r === "introuvable" ? "supprime" : r, r === "bloque");
     // Réseau coupé : « Reconnexion… », puis abandon propre avec le journal.
-    arret = A.reconnecte({ montre: ATTENTE, abandon: () => etat("reseau", true),
+    arret = A.reconnecte({ deja: r, montre: ATTENTE, abandon: () => etat(r, true),
       essai: async () => { await litIndex(l.index); debut(); return true; } });
     return;
   }
@@ -113,19 +114,18 @@ async function debut() {
     try { return ouvre(l, await G.ouvreSansCode(l, octets)); }
     catch { return etat("lien"); }
   }
-  try { sessionStorage.removeItem("dos-non"); } catch { /* ancien refus par rechargement */ }
-  demandeCode(l, octets, false);
+  if (!pre) demandeCode(l, octets, false);
 }
 
-function demandeCode(l, octets, refuse) {
+function demandeCode(l, octets, refuse, deja) {   // l.10 : octets ou sa promesse ; deja : pavé de tête
   const h = V.pave(l.chiffres, refuse);
   if (!h) return etat("lien");
-  pose(h, "t-page pavepage");
+  if (!deja) pose(h, "t-page pavepage");
   window.dosRepave = () => { G.purge("refus après ouverture"); partage = null; demandeCode(l, octets, true); };
   // n°662 l.12 : le pavé RESTE (comète) pendant la vérification ; faux = `non()` sur place.
   armePave(async (chiffres, non) => {
     let ouvert;
-    try { ouvert = await G.ouvreAvecCode(l, chiffres, octets); }
+    try { ouvert = await G.ouvreAvecCode(l, chiffres, await octets); }
     catch { G.purge("code refusé"); return non(); }
     ouvreValide(l, ouvert);
   });
@@ -230,7 +230,7 @@ const ctx = () => ({ partage, url, main, corps, minis, frappe, refus: ditRefus, 
 // Un téléchargement refusé : la feuille dit pourquoi, « Réessayer » le relance, « Détails ».
 function ditRefus(b, raison) {
   if (raison === "introuvable") raison = partage && partage.index.total ? "total" : "fini";   // jamais « Lien inconnu »
-  const [titre, texte] = V.G.textes[raison] || V.G.textes.reseau;
+  const [titre, texte] = V.texteDe(raison);
   A.note("téléchargement : " + raison); signale(raison === "corrompu" ? raison : "telechargement", frappe, idx);
   DOSJ.splice(0, DOSJ.length, ...A.journal());
   dosFeuille(raison === "bloque" ? "pause" : "err", titre, texte,

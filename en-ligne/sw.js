@@ -312,11 +312,18 @@ function texteALire(manquants) {
 
 // entrees : [{nom, taille, date, flux: () => Promise<ReadableStream>}] ; chaque flux doit
 // rendre exactement `taille` octets. o : {essais, base, alea, attend, rate} (banc : injectés).
+// n°662 l.11 : `o.signal` (arrêt demandé par la croix) : plus AUCUN essai ni pause, le flux
+// lève « arrete » ; `cancel()` (navigateur qui abandonne) clôt la boucle de même.
 function zipFlux(entrees, force = false, o = {}) {
   const z = zip64(entrees, force), PLEIN = 0xffffffff, version = z ? 45 : 20;
   const essais = o.essais || ESSAIS, base = o.base ?? BASE, alea = o.alea || Math.random;
   const attend = o.attend || dort, central = [], manquants = [];
   let i = 0, pos = 0, fin = false;
+  const arrete = () => fin === "arrete" || (o.signal && o.signal.aborted);
+  const halte = () => zfaute("arrete", "arrêt demandé");
+  // Une pause entre deux essais, abrégée par l'arrêt (rien ne reste en attente).
+  const patiente = (ms) => (o.signal ? Promise.race([attend(ms), new Promise((ok) =>
+    o.signal.addEventListener("abort", ok, { once: true }))]) : attend(ms));
 
   // Une entrée : en-tête local posé au premier octet, données, descripteur, fiche centrale.
   async function un(sortie, e, rang) {
@@ -333,6 +340,7 @@ function zipFlux(entrees, force = false, o = {}) {
     };
     for (let k = 1; k <= essais; k++) {
       let lecteur = null;
+      if (arrete()) throw halte();                     // VERROU l.11 : aucun essai après l'arrêt
       try {
         lecteur = (await e.flux()).getReader();
         let lu = 0;
@@ -362,9 +370,10 @@ function zipFlux(entrees, force = false, o = {}) {
         return;
       } catch (x) {
         if (lecteur) lecteur.cancel().catch(() => {});
+        if (arrete()) throw halte();                   // un arrêt n'est jamais un raté à réessayer
         err = normalise(x);
         if (err.raison === "introuvable" || k === essais) break;
-        await attend(pause(err, k, base, alea));
+        await patiente(pause(err, k, base, alea));
       }
     }
     manquants.push({ i: rang + 1, nom: e.nom, statut: err.statut || 0, raison: err.raison });
@@ -403,6 +412,7 @@ function zipFlux(entrees, force = false, o = {}) {
       }
       termine(sortie);
     },
+    cancel() { fin = "arrete"; },
   });
   return Object.assign(flux, { manquants });
 }
@@ -428,10 +438,19 @@ function zipFlux(entrees, force = false, o = {}) {
 // le téléchargement entier) ; « fini » porte `manquants` ({i, statut, raison}, jamais un nom).
 // n°17 : une réponse de l'espace attendue au plus `DELAI_REPONSE` ms, un flux muet 30 s
 // est coupé (« reseau », réessayé) ; la raison porte statut HTTP et « Retry-After ».
+// n°662 l.11 (Evan : « il manque une croix pour stopper le téléchargement en cours ») :
+// « arrete » {id} coupe VRAIMENT : chaque demande porte UN AbortController (`d.arret`) que
+// partagent toutes ses lectures (fetch, archive, flux muet) ; arrêtée, la réponse au
+// navigateur ÉCHOUE (aucun fichier conclu), la demande est oubliée, et l'arrêt est
+// accusé (« arrete », que la page attend). VERROU : `clair` refuse toute lecture d'une
+// demande arrêtée, et un arrêt ne dit jamais « coupe » ni « erreur » (il n'est pas une
+// panne, rien ne repart). Un arrêt qui précède sa demande est retenu 2 min (`ARRETES`).
 // CONSOMME : dechiffreur, raison, apres, DELAI_REPONSE (noyau.js), zipFlux, zipTaille (zip.js).
 
 const ATTENTE = new Map();
 const ATTENDUS = new Map();          // n°548 : un lien `dl/` cliqué AVANT que sa demande arrive
+const EN_COURS = new Map();          // l.11 : les demandes servies, pour les arrêter
+const ARRETES = new Set();           // l.11 : arrêts arrivés avant (ou pendant) leur demande
 const VOIR_S = 600000, PRET_S = 120000, DELAI_DEMANDE = 15000, COUPE_AVANT = 1 << 20, MUET = 30000;
 // Ce qu'une visionneuse reçoit EN LIGNE : liste fermée (jamais HTML ni SVG,
 // rien d'exécutable sur l'origine de la page), le reste part en téléchargement.
@@ -443,14 +462,27 @@ self.addEventListener("activate", (e) => e.waitUntil(self.clients.claim()));
 self.addEventListener("message", (e) => {
   const d = e.data;
   if (d && d.type === "purge") { ATTENTE.clear(); return; }      // garde-fou de la page (garde.js)
-  if (!d || d.type !== "prepare" || !/^[a-z0-9]{24}$/.test(d.id)) return;
-  const entree = Object.assign({}, d, { client: e.source && e.source.id });
+  if (d && d.type === "arrete" && /^[a-z0-9]{24}$/.test(d.id)) return arrete(d.id, e.source);
+  if (!d || d.type !== "prepare" || !/^[a-z0-9]{24}$/.test(d.id) || ARRETES.has(d.id)) return;
+  const entree = Object.assign({}, d, { client: e.source && e.source.id, arret: new AbortController() });
   ATTENTE.set(d.id, entree);
   setTimeout(() => ATTENTE.delete(d.id), d.voir ? VOIR_S : PRET_S);
   const attend = ATTENDUS.get(d.id);
   if (attend) { ATTENDUS.delete(d.id); attend(entree); }
   if (e.ports && e.ports[0]) e.ports[0].postMessage("pret");
 });
+
+// l.11 : tout s'arrête (lectures, archive, réponse), la demande est oubliée, l'arrêt accusé.
+function arrete(id, source) {
+  ARRETES.add(id);
+  setTimeout(() => ARRETES.delete(id), PRET_S);
+  ATTENTE.delete(id);
+  const attend = ATTENDUS.get(id);
+  if (attend) { ATTENDUS.delete(id); attend(null); }
+  const d = EN_COURS.get(id);
+  if (d) { d.arret.abort(); EN_COURS.delete(id); if (d.sortie) try { d.sortie.error(new Error("arrêt")); } catch { /* déjà close */ } }
+  if (source) source.postMessage({ id, type: "arrete" });
+}
 
 // La demande d'un identifiant : tout de suite, ou dès qu'elle arrive (15 s au plus).
 function demande(id) {
@@ -474,13 +506,19 @@ self.addEventListener("fetch", (e) => {
 });
 
 async function dit(d, message) {
+  if (d.arret && d.arret.signal.aborted && message.type !== "arrete") return;   // VERROU l.11
   const c = d.client && await self.clients.get(d.client);
   if (c) c.postMessage(Object.assign({ id: d.id }, message));
 }
 
 // Le flux clair d'un élément ; lève {raison, statut, apres} si l'espace refuse.
-async function clair(el) {
+async function clair(el, d) {
+  if (d.arret.signal.aborted) {                 // GARDE-FOU l.11 : une lecture après l'arrêt
+    console.warn("[garde n°11] lecture refusée : téléchargement arrêté");
+    throw { raison: "arrete" };
+  }
   const arret = new AbortController();
+  d.arret.signal.addEventListener("abort", () => arret.abort(), { once: true });
   let t = setTimeout(() => arret.abort(), DELAI_REPONSE), r;
   try { r = await fetch(el.url, { credentials: "omit", cache: "no-store", signal: arret.signal }); }
   catch { throw { raison: "reseau" }; }
@@ -522,18 +560,20 @@ async function sert(d, voir) {
   try {
     if (d.zip) {
       const entrees = d.elements.map((el) => ({ nom: el.nom, taille: el.t, date: el.d,
-        flux: () => clair(el) }));
-      flux = zipFlux(entrees, false, { rate: (m) => { d.manquants = m.map(({ i, statut, raison: q }) =>
+        flux: () => clair(el, d) }));
+      flux = zipFlux(entrees, false, { signal: d.arret.signal, rate: (m) => { d.manquants = m.map(({ i, statut, raison: q }) =>
         ({ i, statut, raison: q })); } });
       taille = zipTaille(entrees);
     } else {
-      flux = await clair(d.elements[0]);
+      flux = await clair(d.elements[0], d);
       taille = d.elements[0].t;
     }
   } catch (err) {
     dit(d, { type: "erreur", raison: (err && err.raison) || "reseau" });
     return new Response(null, { status: 204 });
   }
+  if (d.arret.signal.aborted) return new Response(null, { status: 204 });
+  EN_COURS.set(d.id, d);
   const vu = voir && !d.zip && VUS.test(d.mime || "");
   const tetes = { "Content-Type": vu ? d.mime : "application/octet-stream",
     "Content-Disposition": vu ? "inline" : nomEntete(d.nom),
@@ -548,17 +588,22 @@ function surveille(d, flux) {
   const lecteur = flux.getReader();
   let n = 0;
   return new ReadableStream({
+    start(s) { d.sortie = s; },
     async pull(s) {
       try {
         const { done, value } = await lecteur.read();
         if (done) s.close(); else { n += value.length; s.enqueue(value); }
+        if (done) EN_COURS.delete(d.id);
       } catch (err) {
-        dit(d, { type: "erreur", raison: (err && err.raison) || "reseau" });
-        s.error(err);
+        EN_COURS.delete(d.id);
+        dit(d, { type: "erreur", raison: (err && err.raison) || "reseau" });   // muet après un arrêt
+        try { s.error(err); } catch { /* déjà en échec (arrêt) */ }
       }
     },
     cancel(r) {
-      if (n < COUPE_AVANT) dit(d, { type: "coupe" });          // n°660
+      EN_COURS.delete(d.id);
+      if (n < COUPE_AVANT) dit(d, { type: "coupe" });          // n°660 (muet après un arrêt)
+      d.arret.abort();                                          // l.11 : plus rien ne se lit
       return lecteur.cancel(r);
     },
   });

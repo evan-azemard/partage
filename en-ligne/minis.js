@@ -25,8 +25,13 @@ const JPEG = /^\/9j\/[A-Za-z0-9+/]+={0,2}$/;
 
 export async function charge(partage, url, essais = 8) {
   const images = new Map();
-  const id = partage.index.mp;
-  if (!id) return images;
+  const ids = (Array.isArray(partage.index.mps) && partage.index.mps.length ? partage.index.mps
+    : [partage.index.mp]).filter((id) => typeof id === "string" && id);
+  await Promise.all(ids.map((id) => unPaquet(partage, url, essais, images, id)));
+  return images;
+}
+
+async function unPaquet(partage, url, essais, images, id) {
   let octets = null;
   for (let n = 1; !octets; n++) {
     try { octets = await N.lit(url(id), (f) => note("miniatures : " + f)); }
