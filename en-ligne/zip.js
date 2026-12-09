@@ -14,6 +14,12 @@
 // répertoire central, l'archive se termine avec les autres et `A-LIRE-fichiers-manquants.txt`
 // qui les nomme. Seule une archive dont AUCUN fichier n'arrive échoue (raison du dernier).
 // Les ratés : `o.rate(manquants)` et `flux.manquants` ({i rang, nom, statut HTTP, raison}).
+// n°20 (Evan, archive figée à 83 % puis « Reconnexion » en boucle) : un refus NOMMÉ (`motif`,
+// refus.js) a sa conduite : quota du fichier ou du jour = aucun essai avant l'heure (le fichier
+// manque, avec son heure) ; limite par minute = attente puis nouvel essai ; anti-abus = le
+// calendrier 30 s, 2 min, 10 min (`o.paliers`), puis les fichiers restants ne sont PAS lus :
+// l'archive se termine et la page propose la suite à l'heure dite. `o.attente` annonce chaque
+// attente ; `o.livre(rang)` dit qu'un fichier est parti vers le navigateur (carnet livres.js).
 // OFFRE : zip64, zipTaille, zipFlux, ALIRE, pause, ditRate.
 
 const LIMITE = 0xffffffff;
@@ -85,7 +91,8 @@ export const ditRate = (m) => (m.statut === 403 && m.raison === "reseau" ? "acc�
 const dort = (ms) => new Promise((ok) => setTimeout(ok, ms));
 const zfaute = (raison, quoi) => Object.assign(new Error(quoi), { raison });
 const normalise = (x) => (typeof x === "string" ? { raison: x }
-  : { raison: (x && x.raison) || "reseau", statut: x && x.statut, apres: x && x.apres });
+  : { raison: (x && x.raison) || "reseau", statut: x && x.statut, apres: x && x.apres, motif: (x && x.motif) || "" });
+const ARRET_NET = new Set(["quota_fichier", "quota_jour"]);     // n°20 : aucun essai avant l'heure
 
 // L'attente avant l'essai k+1 : « Retry-After » s'il est dit (429, quota), sinon exponentielle.
 export function pause(err, k, base = BASE, alea = Math.random) {
@@ -93,11 +100,11 @@ export function pause(err, k, base = BASE, alea = Math.random) {
   return Math.min(PLAFOND, base * 2 ** (k - 1) + Math.floor(alea() * base));
 }
 
-function texteALire(manquants) {
+function texteALire(manquants, dit = ditRate) {
   const n = manquants.length;
   return `Fichiers manquants dans cette archive\n\n${n} fichier${n > 1 ? "s n'ont" : " n'a"} pas pu être ` +
     `téléchargé${n > 1 ? "s" : ""} :\n` + manquants.map((m) => `  • ${m.nom} (élément ${m.i}` +
-    `${m.statut ? ", HTTP " + m.statut : ""} : ${ditRate(m)})`).join("\n") +
+    `${m.statut ? ", HTTP " + m.statut : ""} : ${dit(m)})`).join("\n") +
     `\n\nRevenez sur la page du partage et touchez « Réessayer » : seuls ces fichiers repartent.\n`;
 }
 
@@ -109,7 +116,10 @@ export function zipFlux(entrees, force = false, o = {}) {
   const z = zip64(entrees, force), PLEIN = 0xffffffff, version = z ? 45 : 20;
   const essais = o.essais || ESSAIS, base = o.base ?? BASE, alea = o.alea || Math.random;
   const attend = o.attend || dort, central = [], manquants = [];
-  let i = 0, pos = 0, fin = false;
+  const quand = o.quand || ((err, n) => Date.now() + pause(err, n, base, alea));
+  let i = 0, pos = 0, fin = false, suite = o.suite || 0, abandon = null, parti = -1;
+  const manque = (e, rang, err, j = 0) => manquants.push({ i: rang + 1, nom: e.nom, statut: err.statut || 0,
+    raison: err.raison, ...(err.motif ? { motif: err.motif, jusqua: j } : {}) });
   const arrete = () => fin === "arrete" || (o.signal && o.signal.aborted);
   const halte = () => zfaute("arrete", "arrêt demandé");
   // Une pause entre deux essais, abrégée par l'arrêt (rien ne reste en attente).
@@ -118,6 +128,8 @@ export function zipFlux(entrees, force = false, o = {}) {
 
   // Une entrée : en-tête local posé au premier octet, données, descripteur, fiche centrale.
   async function un(sortie, e, rang) {
+    if (rang >= 0 && abandon) return manque(e, rang, abandon, abandon.jusqua);   // n°20 : partage bloqué
+    if (rang >= 0 && e.jusqua > Date.now()) return manque(e, rang, { raison: "bloque", statut: 403, motif: "quota_fichier" }, e.jusqua);
     const nom = nomOctets(e.nom), [heure, jour] = dos(e.date);
     let c = 0, n = 0, ici = -1, err = null;
     const pose = () => {
@@ -158,16 +170,33 @@ export function zipFlux(entrees, force = false, o = {}) {
           [2, jour], [4, c], [4, z ? PLEIN : n], [4, z ? PLEIN : n], [2, nom.length], [2, z ? 28 : 0],
           [2, 0], [2, 0], [2, 0], [4, 0], [4, z ? PLEIN : ici], [nom.length, nom],
           ...(z ? [[2, 1], [2, 24], [8, n], [8, n], [8, ici]] : [])]));
+        suite = 0;
+        parti = rang;
         return;
       } catch (x) {
         if (lecteur) lecteur.cancel().catch(() => {});
         if (arrete()) throw halte();                   // un arrêt n'est jamais un raté à réessayer
         err = normalise(x);
-        if (err.raison === "introuvable" || k === essais) break;
+        if (ARRET_NET.has(err.motif)) return manque(e, rang, err, quand(err, 1));
+        if (err.raison === "introuvable") break;
+        if (err.motif === "anti_abus" || err.motif === "minute") {
+          const n = ++suite;
+          if (err.motif === "anti_abus" && n > (o.paliers ?? 3)) {       // la suite attendra l'heure
+            abandon = { ...err, jusqua: quand(err, n) };
+            return manque(e, rang, abandon, abandon.jusqua);
+          }
+          if (err.motif === "anti_abus") k--;                            // bornée par les paliers
+          else if (k === essais) break;
+          const j = quand(err, n);
+          if (o.attente) o.attente({ motif: err.motif, jusqua: j, i: rang + 1 });
+          await patiente(Math.max(0, j - Date.now()));
+          continue;
+        }
+        if (k === essais) break;
         await patiente(pause(err, k, base, alea));
       }
     }
-    manquants.push({ i: rang + 1, nom: e.nom, statut: err.statut || 0, raison: err.raison });
+    manque(e, rang, err, err.motif ? quand(err, suite || 1) : 0);
   }
 
   function termine(sortie) {
@@ -186,6 +215,8 @@ export function zipFlux(entrees, force = false, o = {}) {
 
   const flux = new ReadableStream({
     async pull(sortie) {
+      if (parti >= 0 && o.livre) o.livre(parti);     // le navigateur a repris : le fichier est parti
+      parti = -1;
       if (fin) return;
       while (i < entrees.length) {                  // un raté n'écrit rien : le suivant tout de suite
         const avant = pos;
@@ -194,13 +225,17 @@ export function zipFlux(entrees, force = false, o = {}) {
       }
       fin = true;
       if (o.rate) o.rate(manquants.slice());
-      if (manquants.length && manquants.length === entrees.length)
-        throw zfaute(manquants[manquants.length - 1].raison, "aucun fichier");
+      if (manquants.length && manquants.length === entrees.length) {
+        const m = manquants[manquants.length - 1];
+        throw Object.assign(zfaute(m.raison, "aucun fichier"), m.motif ? { motif: m.motif, jusqua: m.jusqua } : {});
+      }
       if (manquants.length) {
-        const octets = new TextEncoder().encode(texteALire(manquants));
+        const octets = new TextEncoder().encode(texteALire(manquants, o.dit));
         await un(sortie, { nom: ALIRE, taille: octets.length, date: Date.now() / 1000,
           flux: async () => new Blob([octets]).stream() }, -1);
       }
+      if (parti >= 0 && o.livre) o.livre(parti);
+      parti = -1;
       termine(sortie);
     },
     cancel() { fin = "arrete"; },

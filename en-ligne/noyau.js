@@ -6,7 +6,7 @@
 // chiffrés par Python). Module sans dépendance : page, service worker et banc.
 // OFFRE : lien, cle, cleElement, ouvreJson, ouvreIndex, dechiffreur, raison, lisible,
 // contenu (ce qu'un dossier montre : sous-dossiers puis fichiers), sous (tout ce qu'il contient),
-// faute, apres, lit, DELAI_REPONSE.
+// faute, apres, lit, DELAI_REPONSE, motif, sonde (n°20).
 // n°17 (09/12/2026, Evan : un JPG cliqué, rien 20 s puis « l'ordinateur ne répond pas ») :
 // CAUSE : le stockage en ligne renvoie un 403 en text/html (« Sorry… », blocage anti-trafic)
 // que `raison` classait « reseau » ; aucune réponse attendue n'était bornée. `raison` est la
@@ -123,12 +123,35 @@ export function dechiffreur(cleAes) {
 // stockage en ligne pour CETTE connexion (`bloque_google`) : il se réessaie seul, plus tard.
 export function raison(statut, corps, type = "") {
   const c = String(corps || "");
-  if (statut === 403 && /downloadQuotaExceeded|rateLimitExceeded|userRateLimitExceeded/.test(c))
+  if (statut === 403 && /downloadQuotaExceeded|dailyLimitExceeded|rateLimitExceeded|userRateLimitExceeded/.test(c))
     return "bloque";
   if (statut === 403 && (/text\/html/i.test(String(type || "")) || /Sorry/.test(c))) return "bloque_google";
   if (statut === 404) return "introuvable";
   if (statut === 429 || statut >= 500) return "bloque";
   return "reseau";
+}
+
+// n°20 : le motif PRÉCIS d'un refus lisible (refus.js le date) : `error.errors[0].reason` du
+// JSON, sinon la page « Sorry » (anti-abus) ; "" quand rien ne le nomme.
+export function motif(statut, corps, type = "") {
+  const c = String(corps || "");
+  let r = "";
+  try { r = String(JSON.parse(c).error.errors[0].reason || ""); } catch { r = (/"reason"\s*:\s*"(\w+)"/.exec(c) || [])[1] || ""; }
+  if (r === "downloadQuotaExceeded") return "quota_fichier";
+  if (r === "dailyLimitExceeded") return "quota_jour";
+  if (r === "userRateLimitExceeded" || r === "rateLimitExceeded" || statut === 429) return "minute";
+  if (statut === 403 && (/text\/html/i.test(String(type || "")) || /Sorry/.test(c))) return "anti_abus";
+  return "";
+}
+
+// n°20 : une lecture du stockage refusée SANS réponse lisible (TypeError) : notre propre page
+// répond-elle ? Oui : ce n'est pas le réseau, c'est le blocage anti-abus (page « Sorry » sans
+// en-tête d'accès) ; non : la connexion est vraiment coupée.
+export async function sonde(delai = 5000) {
+  const ici = globalThis.registration ? globalThis.registration.scope : String(globalThis.location).split("#")[0];
+  const arret = new AbortController(), t = setTimeout(() => arret.abort(), delai);
+  try { await fetch(ici, { credentials: "omit", cache: "no-store", signal: arret.signal }); return true; }
+  catch { return false; } finally { clearTimeout(t); }
 }
 
 export const PHRASES = {
@@ -159,14 +182,22 @@ export async function lit(adresse, note = () => {}, delai = DELAI_REPONSE) {
   const arret = new AbortController();
   let t = setTimeout(() => arret.abort(), delai), r;
   try { r = await fetch(adresse, { credentials: "omit", cache: "no-store", signal: arret.signal }); }
-  catch { clearTimeout(t); note(arret.signal.aborted ? `pas de réponse en ${delai / 1000} s` : "connexion refusée"); throw "reseau"; }
+  catch {
+    clearTimeout(t);
+    if (!arret.signal.aborted && await sonde()) {          // n°20 : jamais « réseau » si la page répond
+      note("accès refusé par le stockage en ligne alors que la page répond : blocage temporaire");
+      throw "bloque_google";
+    }
+    note(arret.signal.aborted ? `pas de réponse en ${delai / 1000} s` : "connexion refusée, page injoignable aussi : réseau");
+    throw "reseau";
+  }
   clearTimeout(t);
   t = setTimeout(() => arret.abort(), 5 * delai);             // le corps : borné lui aussi
   try {
     if (!r.ok) {
       const type = (r.headers.get("Content-Type") || "?").split(";")[0];
       const q = raison(r.status, await r.text().catch(() => ""), type);
-      note(`HTTP ${r.status} ${type} (${q})`);
+      note(`HTTP ${r.status} ${type} (${q === "reseau" ? "réseau" : q})`);
       throw q;
     }
     return new Uint8Array(await r.arrayBuffer());

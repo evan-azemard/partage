@@ -10,6 +10,10 @@
   (boucle), « Ce partage n'existe plus ». Boîte vide ou injoignable : essai toutes les
   6 s, 20 au plus, puis « Réessayer ». « Détails » : faits et codes seulement, jamais
   d'adresse, jeton, clé, sujet ni contenu. Dessin copié de songepartage/page_tuiles.py.
+  n°662 l.23 : une adresse de PC n'est suivie que si NOTRE serveur y répond (`/sonde`, marque
+  du serveur, jamais une page 1033) : la plus récente, sinon la précédente, sinon essai dans
+  3 s (la garde de sonde). `.r<reprise>` (registre des téléchargements de la page du PC qui a perdu
+  son adresse) est rendu à la page du PC dans `#dos-reprise=`, jamais lu ici.
 -->
 <html lang="fr"><head>
 <meta charset="utf-8">
@@ -19,58 +23,32 @@
 <meta name="color-scheme" content="dark light">
 <title>Fichiers partagés</title>
 <style>
-:root{--fond:#0b0c10;--carte:#15171c;--carte2:#1c1f26;--encre:#eef0f5;--doux:#9aa0ae;--bord:rgba(255,255,255,.08);
---ac:#7c9cff;--ac2:rgba(124,156,255,.16);--err:#ff8a8a;--ombre:0 20px 60px rgba(0,0,0,.5);--tuile:rgba(255,255,255,.06);--voile:rgba(0,0,0,.35)}
-@media (prefers-color-scheme: light){:root{--fond:#f1f3f8;--carte:#fff;--carte2:#f4f6fb;--encre:#15171d;--doux:#5d6372;
---bord:rgba(20,25,40,.08);--ac:#3556f5;--ac2:rgba(53,86,245,.10);--err:#d64545;--ombre:0 20px 50px rgba(30,40,80,.14);
---tuile:rgba(20,25,40,.05);--voile:rgba(120,125,140,.28)}}
-*{box-sizing:border-box}html{background:var(--fond)}
-body{margin:0;background:var(--fond);color:var(--encre);min-height:100vh;font-family:Manrope,system-ui,sans-serif;
-font-size:16px;line-height:1.45;position:relative;overflow:hidden}
-body::before{content:"";position:fixed;inset:-20%;pointer-events:none;z-index:0;
-background:radial-gradient(40% 35% at 20% 10%,var(--ac2),transparent 70%),radial-gradient(35% 30% at 85% 90%,rgba(255,150,190,.08),transparent 70%)}
-.t-page{position:relative;z-index:1;max-width:1160px;margin:0 auto;padding:56px 18px 28px}
-@media (min-width:760px){.t-page{padding:60px 40px 40px}}
-.t-marque{font-size:13px;font-weight:700;letter-spacing:.02em;color:var(--doux);display:flex;align-items:center;gap:8px}
-.t-marque i{width:18px;height:18px;border-radius:6px;display:inline-block;background:linear-gradient(135deg,#a3c2ff,#ffeff4 50%,#ffb9d0)}
-.feuille .t-marque{justify-content:center;margin:0 0 20px}
-.grille{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;margin:0;padding:0}
-@media (min-width:760px){.grille{grid-template-columns:repeat(3,minmax(0,1fr))}}
-.carte-t{padding:22px 16px 16px;border-radius:22px;background:var(--carte2);box-shadow:inset 0 0 0 1px var(--bord);
-display:flex;flex-direction:column;gap:14px;min-height:164px}
-.decor{filter:blur(10px);opacity:.5;pointer-events:none;user-select:none}
-.decor i{display:block;height:12px;border-radius:6px;background:var(--tuile)}
-.decor i.ic{width:54px;height:54px;border-radius:14px;background:var(--ac2)}
-.decor .tete{display:flex;flex-direction:column;gap:12px;margin-bottom:26px}
-.decor .tete i.h{height:30px;width:46%;border-radius:10px}
-.voile{position:fixed;inset:0;z-index:20;background:var(--voile);backdrop-filter:blur(8px)}
-.feuille{position:fixed;z-index:21;left:0;right:0;bottom:0;padding:26px 22px calc(22px + env(safe-area-inset-bottom));
-border-radius:30px 30px 0 0;background:var(--carte);box-shadow:var(--ombre),inset 0 0 0 1px var(--bord);
-max-height:92vh;overflow:auto;color:var(--encre);text-align:center}
-@media (min-width:760px){.feuille{left:50%;right:auto;bottom:auto;top:50%;width:520px;transform:translate(-50%,-50%);border-radius:30px;padding:34px}}
-.feuille h2{font-size:24px;font-weight:800;letter-spacing:-.02em;margin:0 0 8px}
-.feuille p{color:var(--doux);margin:0 0 20px;font-size:15px}
-.feuille .compte{font-size:13px;margin:-10px 0 16px;font-variant-numeric:tabular-nums}
-.rond{width:84px;height:84px;border-radius:50%;display:grid;place-items:center;margin:0 auto 18px}
-.rond svg{width:40px;height:40px;fill:none;stroke:currentColor;stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round}
-.rond.err{color:var(--err);background:color-mix(in srgb,var(--err) 16%,transparent);box-shadow:0 0 40px color-mix(in srgb,var(--err) 28%,transparent)}
-.rond.tourne{background:none;box-shadow:none;position:relative}.rond.tourne svg{display:none}
-.rond.tourne::before{content:"";position:absolute;inset:0;border-radius:50%;background:conic-gradient(rgba(79,107,255,0),var(--ac) 62%,#ff6fa8);
--webkit-mask:radial-gradient(farthest-side,transparent calc(100% - 5px),#000 calc(100% - 4.5px));
-mask:radial-gradient(farthest-side,transparent calc(100% - 5px),#000 calc(100% - 4.5px));animation:tourne .9s linear infinite}
-@keyframes tourne{to{transform:rotate(360deg)}}.bt{font:inherit;font-weight:700;font-size:15px;border:0;border-radius:999px;padding:13px 24px;cursor:pointer;margin:0;
-display:inline-flex;align-items:center;justify-content:center;transition:filter .15s ease-out,box-shadow .15s ease-out}
-.bt.p{color:#fff;background:linear-gradient(135deg,var(--ac),color-mix(in srgb,var(--ac) 62%,#a98bff));box-shadow:0 8px 24px color-mix(in srgb,var(--ac) 38%,transparent)}
-.bt.p:hover{filter:brightness(1.12);box-shadow:0 8px 24px color-mix(in srgb,var(--ac) 38%,transparent),0 0 0 4px rgba(255,255,255,.18)}
-.bt:active{filter:brightness(.94)}.bt:focus-visible{outline:2px solid var(--ac);outline-offset:3px}
-.details{margin:16px 0 0;text-align:left;font-size:13px;color:var(--doux)}
-.details summary{cursor:pointer;text-align:center;list-style:none;font-weight:700;border-radius:8px;transition:color .15s ease-out}
-.details summary:hover{color:var(--encre)}.details summary::-webkit-details-marker{display:none}
-.details summary::after{content:" \25BE"}.details[open] summary::after{content:" \25B4"}
-.details pre{margin:10px 0 0;padding:12px 14px;border-radius:14px;background:var(--carte2);box-shadow:inset 0 0 0 1px var(--bord);
-white-space:pre-wrap;word-break:break-word;max-height:220px;overflow:auto;font:12px/1.5 ui-monospace,monospace;color:var(--doux);user-select:text}
-@media (prefers-reduced-motion:reduce){.rond.tourne::before{animation-duration:2.4s}.bt,.details summary{transition:none}}
-[hidden]{display:none!important}
+:root{--fond:#0b0c10;--carte:#15171c;--carte2:#1c1f26;--encre:#eef0f5;--doux:#9aa0ae;--bord:rgba(255,255,255,.08);--ac:#7c9cff;--ac2:rgba(124,156,255,.16);--err:#ff8a8a;--ombre:0 20px 60px rgba(0,0,0,.5);--tuile:rgba(255,255,255,.06);--voile:rgba(0,0,0,.35)}
+@media (prefers-color-scheme: light){:root{--fond:#f1f3f8;--carte:#fff;--carte2:#f4f6fb;--encre:#15171d;--doux:#5d6372;--bord:rgba(20,25,40,.08);--ac:#3556f5;--ac2:rgba(53,86,245,.10);--err:#d64545;--ombre:0 20px 50px rgba(30,40,80,.14);
+--tuile:rgba(20,25,40,.05);--voile:rgba(120,125,140,.28)}}*{box-sizing:border-box}html{background:var(--fond)}
+body{margin:0;background:var(--fond);color:var(--encre);min-height:100vh;font-family:Manrope,system-ui,sans-serif;font-size:16px;line-height:1.45;position:relative;overflow:hidden}
+body::before{content:"";position:fixed;inset:-20%;pointer-events:none;z-index:0;background:radial-gradient(40% 35% at 20% 10%,var(--ac2),transparent 70%),radial-gradient(35% 30% at 85% 90%,rgba(255,150,190,.08),transparent 70%)}
+.t-page{position:relative;z-index:1;max-width:1160px;margin:0 auto;padding:56px 18px 28px}@media (min-width:760px){.t-page{padding:60px 40px 40px}}
+.t-marque{font-size:13px;font-weight:700;letter-spacing:.02em;color:var(--doux);display:flex;align-items:center;gap:8px}.t-marque i{width:18px;height:18px;border-radius:6px;display:inline-block;background:linear-gradient(135deg,#a3c2ff,#ffeff4 50%,#ffb9d0)}
+.feuille .t-marque{justify-content:center;margin:0 0 20px}.grille{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;margin:0;padding:0}
+@media (min-width:760px){.grille{grid-template-columns:repeat(3,minmax(0,1fr))}}.carte-t{padding:22px 16px 16px;border-radius:22px;background:var(--carte2);box-shadow:inset 0 0 0 1px var(--bord);
+display:flex;flex-direction:column;gap:14px;min-height:164px}.decor{filter:blur(10px);opacity:.5;pointer-events:none;user-select:none}
+.decor i{display:block;height:12px;border-radius:6px;background:var(--tuile)}.decor i.ic{width:54px;height:54px;border-radius:14px;background:var(--ac2)}
+.decor .tete{display:flex;flex-direction:column;gap:12px;margin-bottom:26px}.decor .tete i.h{height:30px;width:46%;border-radius:10px}
+.voile{position:fixed;inset:0;z-index:20;background:var(--voile);backdrop-filter:blur(8px)}.feuille{position:fixed;z-index:21;left:0;right:0;bottom:0;padding:26px 22px calc(22px + env(safe-area-inset-bottom));
+border-radius:30px 30px 0 0;background:var(--carte);box-shadow:var(--ombre),inset 0 0 0 1px var(--bord);max-height:92vh;overflow:auto;color:var(--encre);text-align:center}
+@media (min-width:760px){.feuille{left:50%;right:auto;bottom:auto;top:50%;width:520px;transform:translate(-50%,-50%);border-radius:30px;padding:34px}}.feuille h2{font-size:24px;font-weight:800;letter-spacing:-.02em;margin:0 0 8px}
+.feuille p{color:var(--doux);margin:0 0 20px;font-size:15px}.feuille .compte{font-size:13px;margin:-10px 0 16px;font-variant-numeric:tabular-nums}
+.rond{width:84px;height:84px;border-radius:50%;display:grid;place-items:center;margin:0 auto 18px}.rond svg{width:40px;height:40px;fill:none;stroke:currentColor;stroke-width:2.4;stroke-linecap:round;stroke-linejoin:round}
+.rond.err{color:var(--err);background:color-mix(in srgb,var(--err) 16%,transparent);box-shadow:0 0 40px color-mix(in srgb,var(--err) 28%,transparent)}.rond.tourne{background:none;box-shadow:none;position:relative}.rond.tourne svg{display:none}
+.rond.tourne::before{content:"";position:absolute;inset:0;border-radius:50%;background:conic-gradient(rgba(79,107,255,0),var(--ac) 62%,#ff6fa8);-webkit-mask:radial-gradient(farthest-side,transparent calc(100% - 5px),#000 calc(100% - 4.5px));
+mask:radial-gradient(farthest-side,transparent calc(100% - 5px),#000 calc(100% - 4.5px));animation:tourne .9s linear infinite}@keyframes tourne{to{transform:rotate(360deg)}}.bt{font:inherit;font-weight:700;font-size:15px;border:0;border-radius:999px;padding:13px 24px;cursor:pointer;margin:0;
+display:inline-flex;align-items:center;justify-content:center;transition:filter .15s ease-out,box-shadow .15s ease-out}.bt.p{color:#fff;background:linear-gradient(135deg,var(--ac),color-mix(in srgb,var(--ac) 62%,#a98bff));box-shadow:0 8px 24px color-mix(in srgb,var(--ac) 38%,transparent)}
+.bt.p:hover{filter:brightness(1.12);box-shadow:0 8px 24px color-mix(in srgb,var(--ac) 38%,transparent),0 0 0 4px rgba(255,255,255,.18)}.bt:active{filter:brightness(.94)}.bt:focus-visible{outline:2px solid var(--ac);outline-offset:3px}
+.details{margin:16px 0 0;text-align:left;font-size:13px;color:var(--doux)}.details summary{cursor:pointer;text-align:center;list-style:none;font-weight:700;border-radius:8px;transition:color .15s ease-out}
+.details summary:hover{color:var(--encre)}.details summary::-webkit-details-marker{display:none}.details summary::after{content:" \25BE"}.details[open] summary::after{content:" \25B4"}
+.details pre{margin:10px 0 0;padding:12px 14px;border-radius:14px;background:var(--carte2);box-shadow:inset 0 0 0 1px var(--bord);white-space:pre-wrap;word-break:break-word;max-height:220px;overflow:auto;font:12px/1.5 ui-monospace,monospace;color:var(--doux);user-select:text}
+@media (prefers-reduced-motion:reduce){.rond.tourne::before{animation-duration:2.4s}.bt,.details summary{transition:none}}[hidden]{display:none!important}
 </style></head>
 <body>
 <div class="t-page decor" aria-hidden="true"><div class="tete"><i style="width:120px"></i><i class="h"></i><i style="width:28%"></i></div>
@@ -89,7 +67,7 @@ white-space:pre-wrap;word-break:break-word;max-height:220px;overflow:auto;font:1
 "use strict";
 const BOITE_DEFAUT = "https://ntfy.sh";
 const ADRESSE = /^https:\/\/[a-z0-9]+(?:-[a-z0-9]+)+\.trycloudflare\.com$/;
-const REESSAI_MS = 6000, PLAFOND = 20;
+const REESSAI_MS = 6000, PLAFOND = 20, MARQUE = "songe-partage:vivant";
 const $ = (id) => document.getElementById(id);
 let minuterie = null, essai = 0, frappe = "";
 const lignes = [];
@@ -169,7 +147,7 @@ function frappeUneFois(jeton) {
 async function derniere(jeton, cle) {
   const r = await fetch(boite() + "/" + (await sujet(jeton)) + "/json?poll=1&since=all", { cache: "no-store" });
   if (!r.ok) { const e = new Error("boite"); e.statut = r.status; throw e; }
-  let meilleure = null, signees = 0;
+  const toutes = []; let signees = 0;
   for (const ligne of (await r.text()).split("\n")) {
     if (!ligne.trim()) continue; let ev; try { ev = JSON.parse(ligne); } catch (_e) { continue; }
     if (ev.event !== "message" || typeof ev.message !== "string") continue;
@@ -185,31 +163,46 @@ async function derniere(jeton, cle) {
     if (typeof m.v === "string") {
       try { m.f = await vers(jeton, m.v); } catch (_e) { continue; }
     } else if (typeof m.a !== "string" || !ADRESSE.test(m.a)) continue;
-    signees++;
-    if (!meilleure || m.t > meilleure.t) meilleure = m;
+    signees++; toutes.push(m);
   }
   note("lecture de la boîte : réponse " + r.status + ", " + signees + (signees > 1 ? " adresses signées" : " adresse signée"));
-  if (meilleure) note("signature vérifiée");
-  return meilleure;
+  if (toutes.length) note("signature vérifiée");
+  return toutes.sort((a, b) => b.t - a.t);
 }
 
-function attendOuArrete(injoignable) {
-  if (essai >= PLAFOND) {
-    note("arrêt après " + PLAFOND + " essais");
+async function repond(a) {
+  // n°662 l.23 : NOTRE serveur à cette adresse ? (une page 1033 n'a ni la marque ni le droit CORS)
+  const c = new AbortController(), t = setTimeout(() => c.abort(), 5000);
+  try { const r = await fetch(a + "/sonde", { cache: "no-store", signal: c.signal });
+    return r.ok && (await r.text()).includes(MARQUE); } catch (_e) { return false; } finally { clearTimeout(t); }
+}
+
+async function joignable(toutes) {
+  // La plus récente, sinon la précédente (cache négatif d'un nom neuf : 60 s au plus).
+  const pc = [...new Set(toutes.filter((m) => !m.f).map((m) => m.a))].slice(0, 2);
+  for (const [i, a] of pc.entries()) { if (await repond(a)) { if (i) note("adresse la plus récente muette : la précédente répond"); return a; } }
+  return null;
+}
+
+function attendOuArrete(injoignable, delai) {
+  const plafond = delai ? 2 * PLAFOND : PLAFOND;
+  if (essai >= plafond) {
+    note("arrêt après " + plafond + " essais");
     if (injoignable) dit("Connexion impossible pour l'instant", "Vérifiez votre connexion à Internet, puis réessayez.", "err", true);
     else dit("Toujours pas de réponse", "L'ordinateur qui partage est éteint ou sa connexion est coupée. Ce lien reste le même : réessayez quand il sera rallumé.", "err", true);
     return;
   }
-  const compte = "Essai " + essai + " sur " + PLAFOND;
+  const compte = "Essai " + essai + " sur " + plafond;
   if (injoignable) dit("Connexion impossible pour l'instant", "Vérifiez votre connexion à Internet. Nouvel essai toutes les quelques secondes.", "tourne", false, compte);
   else dit("Reconnexion…", "L'ordinateur qui partage est éteint ou sa connexion est coupée. Ce lien reste le même : nouvel essai toutes les quelques secondes.", "tourne", false, compte);
-  minuterie = setTimeout(tente, REESSAI_MS);
+  minuterie = setTimeout(tente, delai || REESSAI_MS);
 }
 
 async function tente() {
   clearTimeout(minuterie);
   const morceaux = location.hash.slice(1).split(".");
   const jeton = morceaux[0] || "", pub = morceaux[1] || "", retour = morceaux[2] === "retour";
+  const reprise = /^r[A-Za-z0-9_-]{1,200000}$/.test(morceaux[2] || "") ? "#dos-reprise=" + morceaux[2].slice(1) : "";
   if (!/^[A-Za-z0-9_-]{20,64}$/.test(jeton) || !/^[A-Za-z0-9_-]{43}$/.test(pub)) {
     note("lien incomplet"); dit("Ce lien est incomplet", "Recopiez le lien en entier, sans oublier la fin après le #.", "err", false);
     return;
@@ -224,10 +217,14 @@ async function tente() {
   frappeUneFois(jeton); essai++;
   if (retour && essai === 1) note("retour de l'ordinateur : partage inconnu de lui");
   try {
-    const m = await derniere(jeton, cle);
+    const toutes = await derniere(jeton, cle), m = toutes[0];
     if (m && m.f) { note("renvoi vers la page en ligne"); location.replace(enLigne() + "#" + m.f); return; }
     if (m && retour) { note("adresse de l'ordinateur non suivie (elle vient de nous renvoyer ici)"); dit("Ce partage n'existe plus", "La personne qui partageait l'a retiré ou le lien a été recopié avec une faute. Demandez-lui un nouveau lien.", "err", false); return; } // GARDE-RETOUR
-    if (m) { note("renvoi vers l'ordinateur qui partage"); location.replace(m.a + "/p/" + jeton); return; }
+    if (m) {
+      let vers = m.a;
+      vers = await joignable(toutes); if (!vers) { note("essai " + essai + " : l'ordinateur ne répond pas encore à son adresse"); attendOuArrete(false, 3000); return; } // GARDE-SONDE
+      note("renvoi vers l'ordinateur qui partage"); location.replace(vers + "/p/" + jeton + reprise); return;
+    }
     if (await inscrit(pub)) { note("renvoi vers la page en ligne"); location.replace(enLigne() + "#b." + jeton + "." + pub); return; }
     note("essai " + essai + " : rien dans la boîte");
     attendOuArrete(false);

@@ -4,20 +4,16 @@
 // validé » dans la MÊME tâche que le code accepté (VERROU dans `montre`, libéré par `pose`) ; l.14 :
 // du code à la liste, la comète et sa phrase (dosAttente, emplacements, fondu), VERROU dans `pose`
 // (aucun écran sans carte, feuille ni comète pendant un chargement) ; l.16 : `pose` remonte en haut ;
-// l.10 : le pavé de la tête de page repris et armé dès la 1re image (pave_tete.js).
+// l.10 : le pavé de la tête de page repris et armé dès la 1re image (pave_tete.js) ; l.20 : index gardé, PC en secours (index_garde.js).
 // CONSOMME : pave_tete, noyau, vue, garde, minis, minis_ici, genres, voir, charge, aiguille, signale, voie, sw.js,
 // `#reglages`, et anime.js (son, dosOk, armePave, dosFeuille, dosRideau, dosLeve, dosAttente…, dosHaut).
 
-import * as W from "./voie.js";
-import * as N from "./noyau.js";
-import * as V from "./vue.js";
-import * as G from "./garde.js";
-import * as M from "./minis.js";
+import * as W from "./voie.js"; import * as N from "./noyau.js";
+import * as V from "./vue.js"; import * as G from "./garde.js"; import * as M from "./minis.js";
 import { voir, sortVoir } from "./voir.js";
-import { telecharge } from "./charge.js";
-import * as A from "./aiguille.js";
-import { normalise } from "./genres.js";
-import { prePave } from "./pave_tete.js";
+import { telecharge } from "./charge.js"; import { contexte } from "./moteur.js";
+import * as A from "./aiguille.js"; import { normalise } from "./genres.js"; import * as F from "./frais.js";   // l.26 : liste relue en place
+import { prePave } from "./pave_tete.js"; import * as IG from "./index_garde.js";
 import { complete } from "./minis_ici.js"; import { erreur as signale } from "./signale.js";   // n°662 livrable 8
 
 const R = JSON.parse(document.getElementById("reglages").textContent);
@@ -34,7 +30,7 @@ function pose(html, classe) {
     return console.warn("[verrou n°14] écran sans indicateur refusé pendant le chargement");
   if (/class="feuille|data-pave/.test(html)) dosAttenteFin();
   sortVoir();
-  main.className = classe || "t-page";
+  main.className = classe || "t-page"; document.documentElement.classList.remove("dos-reprend");   // l.27 : le voile de tête cède à tout écran posé
   corps.innerHTML = html;
   dosLeve();                                   // n°662 : la page est dessous, le rideau peut partir
   dosHaut();                                   // n°662 l.16 : en haut, garde-fou armé
@@ -58,9 +54,7 @@ async function frappe(quoi) {
   } catch { /* une visite non comptée ne bloque jamais le receveur */ }
 }
 
-async function litIndex(id) {          // n°17 : délai borné, statut et type notés au journal
-  return N.lit(url(id), (f) => A.note("index du partage : " + f));
-}
+const litIndex = (id) => IG.lit(id, (i) => N.lit(url(i), (f) => A.note("index du partage : " + f)), A.note, Date.now, A.reessayable);   // n°17, l.20
 
 let arret = () => {}, valide = false;
 const versRelais = (l) => location.replace(R.relais + "#" + l);
@@ -93,20 +87,21 @@ async function debut() {
   const l = N.lien(location.hash); idx = l ? l.index : "";
   if (!l) return etat("lien");
   try { sessionStorage.removeItem("dos-non"); } catch { /* ancien refus par rechargement */ }
-  const pre = !!l.chiffres && prePave(l.chiffres, corps, main, V.pave(l.chiffres, false)), lu = litIndex(l.index);
+  const pre = !!l.chiffres && !G.retenu(l) && prePave(l.chiffres, corps, main, V.pave(l.chiffres, false)), lu = litIndex(l.index);
   if (pre) { dosHaut(); demandeCode(l, lu.catch(() => new Promise(() => {})), false, true); }   // l.10
-  else pose(`<div class="charge" role="status">Ouverture du partage…</div>`);
+  else if (!G.retenu(l)) pose(`<div class="charge" role="status">Ouverture du partage…</div>`);   // l.27 : rouvert, le voile de tête reste
   let octets;
   try { octets = await lu; } catch (r) {
     A.note("index du partage : " + r);
     if (!A.reessayable(r)) return etat(r === "introuvable" ? "supprime" : r, r === "bloque");
+    if (await IG.versPc(l.racine, location.hash.slice(1).split(".")[1], R.boite, A.note).then((pc) => pc && (A.note("stockage en ligne refusé : bascule vers l'ordinateur qui partage"), pose(`<div class="charge" role="status">Le stockage en ligne refuse l'accès : ouverture par l'ordinateur qui partage…</div>`), versRelais(pc), true))) return;   // l.20
     // Réseau coupé : « Reconnexion… », puis abandon propre avec le journal.
     arret = A.reconnecte({ deja: r, montre: ATTENTE, abandon: () => etat(r, true),
       essai: async () => { await litIndex(l.index); debut(); return true; } });
     return;
   }
   A.oublieJournal();
-  if (A.estRenvoi(octets)) {
+  if (A.estRenvoi(octets)) { IG.oublie(l.index);
     try { return versRelais(await A.ouvreRenvoi(l.racine, octets)); }
     catch { return etat("lien"); }
   }
@@ -114,7 +109,7 @@ async function debut() {
     try { return ouvre(l, await G.ouvreSansCode(l, octets)); }
     catch { return etat("lien"); }
   }
-  if (!pre) demandeCode(l, octets, false);
+  if (!await G.reprend(l, octets, (o) => ouvre(l, o)) && !pre) demandeCode(l, octets, false);   // l.27
 }
 
 function demandeCode(l, octets, refuse, deja) {   // l.10 : octets ou sa promesse ; deja : pavé de tête
@@ -144,14 +139,14 @@ function ouvreValide(l, ouvert) {
 // n°662 l.14 : une ouverture qui échoue dit pourquoi et offre « Réessayer » (jamais l'écran figé).
 const ouvre = (l, ouvert) => ouvreDedans(l, ouvert).catch((e) => { A.note("ouverture : " + e); etat("reseau", true); });
 
+// Un dossier partagé s'ouvre DEDANS, comme sur la page servie par le PC ; VERROU n°575 (genres).
+const prepare = (index) => { const pre = index.nom + "/", e = index.elements;
+  if (e.length && e.every((el) => el.p.startsWith(pre))) e.forEach((el) => { el.p = el.p.slice(pre.length); }); normalise(e); return index; };
+const moteur = () => contexte({ partage, url, frappe, refus: ditRefus, max: W.max() });
 async function ouvreDedans(l, { k, index }) {
-  if (index.expire && index.expire <= Date.now() / 1000) return etat("expire");
-  // Un dossier partagé s'ouvre DEDANS, comme sur la page servie par le PC.
-  const pre = index.nom + "/";
-  if (index.elements.length && index.elements.every((el) => el.p.startsWith(pre)))
-    index.elements.forEach((el) => { el.p = el.p.slice(pre.length); });
-  normalise(index.elements);                                              // VERROU n°575
-  partage = { l, k, index };
+  if (index.expire && index.expire <= Date.now() / 1000) { IG.oublie(idx); return etat("expire"); }
+  prepare(index);
+  partage = { l, k, index }; moteur();   // l.23 : moteur prêt dès la preuve
   frappe("v");
   dossier = "";
   const tous = index.elements;
@@ -166,6 +161,8 @@ async function ouvreDedans(l, { k, index }) {
     || new Map();
   if (!valide && dosPremiere()) dosRideau("dos-intro", V.G.rideau);   // même tâche que la liste
   montre();
+  F.arme({ partage: () => partage, dossier: () => dossier, minis: () => minis, prepare, change: moteur, cable, apres: ici,
+    lit: (i) => N.lit(url(i), (f) => A.note("index du partage : " + f)) });   // l.26
   if (!paquetLu) attendues.then((m) => {
     if (!G.prouve(partage)) return;
     m.forEach((src, n) => minis.set(n, src));
@@ -178,6 +175,7 @@ async function ouvreDedans(l, { k, index }) {
 const ici = () => { if (paquetLu && G.prouve(partage)) complete(corps, partage, url, minis, G.prouve); };
 
 const contenu = (chemin) => N.contenu(partage.index.elements, chemin), sous = (chemin) => N.sous(partage.index.elements, chemin);
+window.dosDeplie = (chemin) => (partage && G.prouve(partage) ? sous(chemin).map((el) => el.n) : []);   // n°662 l.22 : la sélection (page_selection) déplie un dossier
 // VERROU n°662 : un code accepté sans rideau en reçoit un AVANT tout contenu ouvert (emplacements, liste).
 function rideauSur() {
   if (valide && !document.documentElement.classList.contains("dos-valide")) {
@@ -193,22 +191,23 @@ function montre() {
   if (tous.length === 1 && !tous[0].p.includes("/")) {
     pose(V.accueil(tous[0], index.expire, minis.get(tous[0].n)));
   } else {
-    const ici = contenu(dossier), octets = (dossier ? sous(dossier) : tous).reduce((s, el) => s + el.t, 0);
-    pose(V.liste(index, dossier, ici.map((el) => V.ligne(el, minis.get(el.n))), octets), "t-page liste");
+    pose(F.vue(index, dossier, minis), "t-page liste");
   }
   if (dosEnCours()) { corps.querySelector("form")?.classList.add("fondu"); dosAttenteLeve(); }   // l.14 : fin au rideau parti
-  corps.querySelectorAll("a[data-d]").forEach((a) => a.addEventListener("click", (e) => {
+  cable(corps); ici();
+}
+function cable(r) {   // les gestes d'une liste ou d'une carte posée en place (l.26)
+  r.querySelectorAll("a[data-d]").forEach((a) => a.addEventListener("click", (e) => {
     e.preventDefault();
     dossier = a.dataset.d;
     montre();
   }));
-  corps.querySelectorAll("a[data-v]").forEach((a) => a.addEventListener("click", (e) => {
+  r.querySelectorAll("a[data-v]").forEach((a) => a.addEventListener("click", (e) => {
     e.preventDefault();
     const el = partage.index.elements.find((x) => String(x.n) === a.dataset.v);
     if (el) voir(ctx(), el);
   }));
-  ici();
-  corps.querySelectorAll("button[data-n], button[data-d]").forEach((b) => b.addEventListener("click", () => {
+  r.querySelectorAll("button[data-n], button[data-d]").forEach((b) => b.addEventListener("click", () => {
     const els = b.dataset.n !== undefined ? partage.index.elements.filter((el) => String(el.n) === b.dataset.n)
       : sous(b.dataset.d);
     lance(els, b.dataset.n !== undefined ? null : (b.dataset.d.split("/").pop() || partage.index.nom), b);
@@ -244,7 +243,7 @@ const charpente = [...main.children];
 G.surveille(main, () => partage, () => { partage = null; main.replaceChildren(...charpente); debut(); });
 // GARDE-FOU n°575 bis : quitter la page OUBLIE le partage ouvert (preuve, liste) ; une page
 // rendue par le cache avant-arrière du navigateur (« Précédent ») revient donc au pavé.
-window.addEventListener("pagehide", () => { G.oublie(); partage = null; main.replaceChildren(...charpente); });
+window.addEventListener("pagehide", () => { G.oublie(); partage = null; main.className = "t-page"; corps.replaceChildren(); main.replaceChildren(...charpente); });   // l.27 : rien de la liste (sinon le garde-fou n°548 purge la clé de l'onglet)
 window.addEventListener("pageshow", (e) => { if (e.persisted) debut(); });
 if (navigator.serviceWorker) navigator.serviceWorker.register("sw.js").catch(() => {});
 debut();

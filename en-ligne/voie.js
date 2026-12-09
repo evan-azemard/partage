@@ -18,12 +18,13 @@
 // et le signale sans nom (signale.js `detail`) ; « Réessayer le fichier manquant » ne relance
 // QUE les ratés (`relance(els)`, fourni par charge.js). Même bilan pour la voie mémoire.
 // OFFRE : contourne, flux, retient, decoupe, nomPartie, max, MAX_DEFAUT, manque, bilan.
-// CONSOMME : note, journal (aiguille.js), erreur, detail (signale.js), ALIRE, ditRate (zip.js),
+// CONSOMME : note, journal (aiguille.js), erreur, detail (signale.js), ALIRE, ditRate (zip.js), courte, etiquette (refus.js),
 // `dosFeuille`, `dosFerme`, `DOSJ` (anime.js).
 
 import { journal, note } from "./aiguille.js";
 import { detail, erreur } from "./signale.js";
 import { ALIRE, ditRate } from "./zip.js";
+import { courte, etiquette } from "./refus.js";
 
 export const MAX_DEFAUT = 200e6;
 
@@ -90,10 +91,11 @@ export function bilan(m, o, b, relance) {
   const rates = manque(m, o.els.length);
   if (!rates.length) return false;
   const n = o.els.length, k = rates.length, index = o.partage && o.partage.l && o.partage.l.index;
-  for (const x of rates) note(`élément ${x.i} : HTTP ${x.statut || "aucun"}, ${x.raison}`);
+  for (const x of rates) note(`élément ${x.i} : HTTP ${x.statut || "aucun"}, ${etiquette(x.motif || x.raison)}` +
+    (x.motif ? ` (${courte(x)})` : ""));                          // n°20 : accents, motif et heure
   erreur(rates.some((x) => x.raison === "corrompu") ? "corrompu" : "telechargement", o.frappe, index);
   rates.slice(0, 5).forEach((x) => detail(o.frappe, index, x));
-  const raisons = [...new Set(rates.map(ditRate))].join(", ");
+  const raisons = [...new Set(rates.map((x) => courte(x) || ditRate(x)))].join(", ");
   const texte = `${k === 1 ? "Un fichier n'a" : k + " fichiers n'ont"} pas pu être téléchargé${k > 1 ? "s" : ""} ` +
     `(${raisons}). L'archive contient les autres et ${ALIRE}, qui ${k > 1 ? "les" : "le"} nomme.`;
   const geste = k === 1 ? "Réessayer le fichier manquant" : `Réessayer les ${k} fichiers manquants`;

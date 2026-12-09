@@ -1,4 +1,4 @@
-// Assemblé par page_en_ligne.py : noyau.js + zip.js + sw.js.
+// Assemblé par page_en_ligne.py : noyau.js + refus.js + livres.js + zip.js + sw.js.
 // LE NOYAU DE LA PAGE « EN LIGNE » (songe-nuage, 05/12/2026) : lire le lien,
 // refaire la clé, ouvrir l'index, déchiffrer un fichier EN FLUX.
 // POURQUOI : le receveur déchiffre dans son navigateur ; la clé vit après le `#`
@@ -7,7 +7,7 @@
 // chiffrés par Python). Module sans dépendance : page, service worker et banc.
 // OFFRE : lien, cle, cleElement, ouvreJson, ouvreIndex, dechiffreur, raison, lisible,
 // contenu (ce qu'un dossier montre : sous-dossiers puis fichiers), sous (tout ce qu'il contient),
-// faute, apres, lit, DELAI_REPONSE.
+// faute, apres, lit, DELAI_REPONSE, motif, sonde (n°20).
 // n°17 (09/12/2026, Evan : un JPG cliqué, rien 20 s puis « l'ordinateur ne répond pas ») :
 // CAUSE : le stockage en ligne renvoie un 403 en text/html (« Sorry… », blocage anti-trafic)
 // que `raison` classait « reseau » ; aucune réponse attendue n'était bornée. `raison` est la
@@ -124,12 +124,35 @@ function dechiffreur(cleAes) {
 // stockage en ligne pour CETTE connexion (`bloque_google`) : il se réessaie seul, plus tard.
 function raison(statut, corps, type = "") {
   const c = String(corps || "");
-  if (statut === 403 && /downloadQuotaExceeded|rateLimitExceeded|userRateLimitExceeded/.test(c))
+  if (statut === 403 && /downloadQuotaExceeded|dailyLimitExceeded|rateLimitExceeded|userRateLimitExceeded/.test(c))
     return "bloque";
   if (statut === 403 && (/text\/html/i.test(String(type || "")) || /Sorry/.test(c))) return "bloque_google";
   if (statut === 404) return "introuvable";
   if (statut === 429 || statut >= 500) return "bloque";
   return "reseau";
+}
+
+// n°20 : le motif PRÉCIS d'un refus lisible (refus.js le date) : `error.errors[0].reason` du
+// JSON, sinon la page « Sorry » (anti-abus) ; "" quand rien ne le nomme.
+function motif(statut, corps, type = "") {
+  const c = String(corps || "");
+  let r = "";
+  try { r = String(JSON.parse(c).error.errors[0].reason || ""); } catch { r = (/"reason"\s*:\s*"(\w+)"/.exec(c) || [])[1] || ""; }
+  if (r === "downloadQuotaExceeded") return "quota_fichier";
+  if (r === "dailyLimitExceeded") return "quota_jour";
+  if (r === "userRateLimitExceeded" || r === "rateLimitExceeded" || statut === 429) return "minute";
+  if (statut === 403 && (/text\/html/i.test(String(type || "")) || /Sorry/.test(c))) return "anti_abus";
+  return "";
+}
+
+// n°20 : une lecture du stockage refusée SANS réponse lisible (TypeError) : notre propre page
+// répond-elle ? Oui : ce n'est pas le réseau, c'est le blocage anti-abus (page « Sorry » sans
+// en-tête d'accès) ; non : la connexion est vraiment coupée.
+async function sonde(delai = 5000) {
+  const ici = globalThis.registration ? globalThis.registration.scope : String(globalThis.location).split("#")[0];
+  const arret = new AbortController(), t = setTimeout(() => arret.abort(), delai);
+  try { await fetch(ici, { credentials: "omit", cache: "no-store", signal: arret.signal }); return true; }
+  catch { return false; } finally { clearTimeout(t); }
 }
 
 const PHRASES = {
@@ -160,14 +183,22 @@ async function lit(adresse, note = () => {}, delai = DELAI_REPONSE) {
   const arret = new AbortController();
   let t = setTimeout(() => arret.abort(), delai), r;
   try { r = await fetch(adresse, { credentials: "omit", cache: "no-store", signal: arret.signal }); }
-  catch { clearTimeout(t); note(arret.signal.aborted ? `pas de réponse en ${delai / 1000} s` : "connexion refusée"); throw "reseau"; }
+  catch {
+    clearTimeout(t);
+    if (!arret.signal.aborted && await sonde()) {          // n°20 : jamais « réseau » si la page répond
+      note("accès refusé par le stockage en ligne alors que la page répond : blocage temporaire");
+      throw "bloque_google";
+    }
+    note(arret.signal.aborted ? `pas de réponse en ${delai / 1000} s` : "connexion refusée, page injoignable aussi : réseau");
+    throw "reseau";
+  }
   clearTimeout(t);
   t = setTimeout(() => arret.abort(), 5 * delai);             // le corps : borné lui aussi
   try {
     if (!r.ok) {
       const type = (r.headers.get("Content-Type") || "?").split(";")[0];
       const q = raison(r.status, await r.text().catch(() => ""), type);
-      note(`HTTP ${r.status} ${type} (${q})`);
+      note(`HTTP ${r.status} ${type} (${q === "reseau" ? "réseau" : q})`);
       throw q;
     }
     return new Uint8Array(await r.arrayBuffer());
@@ -207,6 +238,191 @@ function sous(elements, chemin) {
   const avant = chemin ? chemin + "/" : "";
   return elements.filter((el) => el.p.startsWith(avant));
 }
+// LES REFUS DU STOCKAGE EN LIGNE, NOMMÉS ET DATÉS (n°20, 09/12/2026, essai d'Evan au téléphone :
+// « Télécharger tout » figé à 83 %, puis « Reconnexion… Le stockage en ligne ne répond pas » en boucle).
+// CAUSE : tout refus non lisible (page « Sorry » sans en-tête d'accès, donc TypeError) devenait
+// « reseau » ; les quotas (par fichier, par jour, par minute) n'avaient ni nom ni heure, et les
+// essais repartaient toutes les quelques secondes, ce qui prolonge le blocage.
+// VERROU : `jusqua` donne pour CHAQUE motif l'heure avant laquelle aucun essai ne part
+// (quota du fichier : premier refus + 24 h ; quota du jour : prochain minuit à l'heure du
+// Pacifique ; minute : « Retry-After » ou le calendrier ; blocage anti-abus : le calendrier
+// 30 s, 2 min, 10 min, 30 min puis 1 h) ; l'heure est arrondie à la minute SUIVANTE : l'essai
+// part à l'heure dite, jamais avant. `phrase` dit le motif et l'heure, jamais « réseau ».
+// Script sans import : le service worker le reçoit tel quel (page_en_ligne.py).
+// OFFRE : CALENDRIER, ARRONDI, delaiEssai, minuitPacifique, jusqua, hm, jourHeure, phrase, courte,
+// etiquette, memoQuota, quotaConnu, memoBloque, bloqueConnu.
+
+const CALENDRIER = [30e3, 120e3, 600e3, 1800e3, 3600e3];
+const ARRONDI = 60e3;                     // l'heure annoncée est une minute pleine
+const JOUR = 86400e3;
+
+// L'attente après le n-ième refus de suite (1 : 30 s … 5 et plus : 1 h).
+function delaiEssai(n) {
+  const k = Math.min(Math.max(1, Math.floor(n) || 1), CALENDRIER.length);
+  return CALENDRIER[k - 1];
+}
+
+const plein = (ms) => Math.ceil(ms / ARRONDI) * ARRONDI;
+
+// Heure du Pacifique (h, min, s) d'un instant ; repli UTC-8 sans base de fuseaux.
+function pacifique(ms) {
+  try {
+    const f = new Intl.DateTimeFormat("en-US", { timeZone: "America/Los_Angeles", hour12: false,
+      hour: "2-digit", minute: "2-digit", second: "2-digit" });
+    const p = Object.fromEntries(f.formatToParts(new Date(ms)).map((x) => [x.type, x.value]));
+    return [Number(p.hour) % 24, Number(p.minute), Number(p.second)];
+  } catch {
+    const d = new Date(ms - 8 * 3600e3);
+    return [d.getUTCHours(), d.getUTCMinutes(), d.getUTCSeconds()];
+  }
+}
+
+// Le prochain minuit à l'heure du Pacifique (remise à zéro du quota journalier), en ms.
+function minuitPacifique(maintenant) {
+  const [h, m, s] = pacifique(maintenant);
+  let t = maintenant - (maintenant % 1000) + (JOUR - (h * 3600 + m * 60 + s) * 1000);
+  for (let k = 0; k < 2; k++) {             // jour de changement d'heure : recale d'une heure
+    const [h2] = pacifique(t);
+    if (h2 === 0) break;
+    t += h2 >= 12 ? 3600e3 : -3600e3;
+  }
+  return t;
+}
+
+// L'heure avant laquelle AUCUN essai ne part, selon le motif ; 0 : pas d'heure.
+// n : rang du refus de suite (calendrier) ; apres : « Retry-After » en ms.
+function jusqua(motif, maintenant, n = 1, apres = 0) {
+  if (motif === "quota_fichier") return plein(maintenant + JOUR);
+  if (motif === "quota_jour") return minuitPacifique(maintenant);
+  if (motif === "minute") return maintenant + (apres > 0 ? apres : delaiEssai(n));
+  if (motif === "anti_abus") return plein(maintenant + delaiEssai(n));
+  return 0;
+}
+
+const deux = (x) => String(x).padStart(2, "0");
+// HH:MM à l'heure de la personne qui regarde la page.
+const hm = (ms) => { const d = new Date(ms); return deux(d.getHours()) + ":" + deux(d.getMinutes()); };
+const jourHeure = (ms) => { const d = new Date(ms);
+  return "le " + deux(d.getDate()) + "/" + deux(d.getMonth() + 1) + " à " + hm(ms); };
+const secondes = (quand, maintenant) => Math.max(0, Math.ceil((quand - maintenant) / 1000));
+
+// La phrase complète d'un refus nommé (feuille de la page) ; "" pour un motif inconnu.
+function phrase(motif, quand, maintenant = Date.now()) {
+  if (motif === "quota_fichier") return "Ce fichier a atteint la limite de téléchargement du stockage en ligne. " +
+    "Il redevient disponible au plus tard " + jourHeure(quand) + ".";
+  if (motif === "quota_jour") return "Le stockage en ligne a atteint sa limite de téléchargements pour " +
+    "aujourd'hui. Disponible de nouveau à " + hm(quand) + ".";
+  if (motif === "minute") return "Le stockage en ligne demande une courte pause. Nouvel essai dans " +
+    secondes(quand, maintenant) + " s.";
+  if (motif === "anti_abus") return "Le stockage en ligne bloque temporairement ce partage (souvent moins " +
+    "d'une heure, jusqu'à 24 h). Prochain essai à " + hm(quand) + ".";
+  return "";
+}
+
+// La même chose en quelques mots (bilan, fichier À LIRE de l'archive).
+function courte(m) {
+  const q = m && m.jusqua;
+  if (m && m.motif === "quota_fichier") return "limite de téléchargement du fichier atteinte, disponible au plus tard " + jourHeure(q);
+  if (m && m.motif === "quota_jour") return "limite du jour atteinte, disponible de nouveau à " + hm(q);
+  if (m && m.motif === "minute") return "trop de demandes en peu de temps";
+  if (m && m.motif === "anti_abus") return "partage bloqué un moment par le stockage en ligne, prochain essai à " + hm(q);
+  return "";
+}
+
+// Les raisons écrites en clair, accents compris (journal « Détails »).
+const ETIQUETTES = { reseau: "réseau", bloque: "stockage saturé", bloque_google: "blocage temporaire du stockage",
+  introuvable: "introuvable", corrompu: "abîmé", arrete: "arrêté", quota_fichier: "quota du fichier",
+  quota_jour: "quota du jour", minute: "limite par minute", anti_abus: "blocage anti-abus" };
+const etiquette = (r) => ETIQUETTES[r] || String(r || "réseau");
+
+// Mémoire de la page (localStorage, `dos-*` gardé par la purge de garde.js) : l'heure de
+// fin du quota d'un fichier (premier refus + 24 h, jamais repoussée par un refus suivant)
+// et le blocage anti-abus du partage (heure du prochain essai, rang dans le calendrier).
+const QUOTA = "dos-quota-", BLOQUE = "dos-bloque";
+const lu = (k) => { try { return JSON.parse(localStorage.getItem(k) || "null"); } catch { return null; } };
+const ecrit = (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* privé */ } };
+function memoQuota(f, quand, maintenant = Date.now()) {
+  const deja = lu(QUOTA + f);
+  if (!(typeof deja === "number" && deja > maintenant)) ecrit(QUOTA + f, quand);
+}
+function quotaConnu(f, maintenant = Date.now()) {
+  const q = lu(QUOTA + f);
+  return typeof q === "number" && q > maintenant ? q : 0;
+}
+function memoBloque(quand, n) { ecrit(BLOQUE, { jusqua: quand, n }); }
+function bloqueConnu(maintenant = Date.now()) {
+  const b = lu(BLOQUE);
+  return b && typeof b.jusqua === "number" && b.jusqua > maintenant ? b : null;
+}
+// LE CARNET DES FICHIERS DÉJÀ LIVRÉS D'UNE ARCHIVE (n°20, 09/12/2026). Evan : « Télécharger tout »
+// à 83 % (614 Mo sur 733 Mo), il passe dans sa galerie, le téléphone gèle l'onglet et le
+// téléchargement s'arrête net. CAUSE : rien ne survivait à l'archive interrompue ; refaire
+// « Télécharger tout » relisait les 614 Mo déjà reçus (et use le quota du stockage en ligne).
+// VERROU : le service worker note ICI, au fil de l'archive, chaque fichier livré (IndexedDB :
+// lisible même onglet gelé ou rechargé) ; une archive menée au bout efface sa fiche. La page
+// (suite.js) voit une fiche restée ouverte sans archive vivante et propose « Reprendre (N
+// fichiers restants) » : une archive « suite » des SEULS fichiers absents de `livres`.
+// Une fiche vit 24 h au plus (au-delà, plus rien ne prouve que l'archive est encore là).
+// Script sans import : le service worker le reçoit tel quel (page_en_ligne.py).
+// OFFRE : livresDebut, livresLivre, livresFin, livresTous, LIVRES_VIE.
+
+const LIVRES_BASE = "dos-livres";
+const LIVRES_VIE = 86400e3;
+
+function livresOuvre() {
+  return new Promise((ok, non) => {
+    const q = indexedDB.open(LIVRES_BASE, 1);
+    q.onupgradeneeded = () => q.result.createObjectStore("archives", { keyPath: "cle" });
+    q.onsuccess = () => ok(q.result);
+    q.onerror = () => non(q.error);
+  });
+}
+
+// Une transaction sur la fiche `cle` : `change(fiche ou undefined)` rend la nouvelle (null : effacée).
+async function livresTouche(cle, change) {
+  const db = await livresOuvre();
+  try {
+    return await new Promise((ok, non) => {
+      const t = db.transaction("archives", "readwrite"), s = t.objectStore("archives");
+      const g = s.get(cle);
+      let rendu = null;
+      g.onsuccess = () => {
+        rendu = change(g.result);
+        if (rendu) s.put(rendu); else s.delete(cle);
+      };
+      t.oncomplete = () => ok(rendu);
+      t.onerror = t.onabort = () => non(t.error);
+    });
+  } finally { db.close(); }
+}
+
+// Début (ou suite) d'une archive : la liste complète `fs` est gardée, `livres` jamais perdu.
+function livresDebut(cle, nom, fs, id, maintenant = Date.now()) {
+  return livresTouche(cle, (x) => ({ cle, nom: x ? x.nom : nom, fs: x ? [...new Set([...x.fs, ...fs])] : fs.slice(),
+    livres: x ? x.livres : [], id, maj: maintenant })).catch(() => null);
+}
+
+function livresLivre(cle, f, maintenant = Date.now()) {
+  return livresTouche(cle, (x) => x && (x.livres.includes(f) ? x
+    : { ...x, livres: x.livres.concat([f]), maj: maintenant })).catch(() => null);
+}
+
+const livresFin = (cle) => livresTouche(cle, () => null).catch(() => null);
+
+// Toutes les fiches encore valables ; les périmées sont effacées au passage.
+async function livresTous(maintenant = Date.now()) {
+  let db;
+  try { db = await livresOuvre(); } catch { return []; }
+  try {
+    const tous = await new Promise((ok) => {
+      const q = db.transaction("archives").objectStore("archives").getAll();
+      q.onsuccess = () => ok(q.result || []);
+      q.onerror = () => ok([]);
+    });
+    for (const x of tous) if (!(maintenant - x.maj < LIVRES_VIE)) livresFin(x.cle);
+    return tous.filter((x) => maintenant - x.maj < LIVRES_VIE);
+  } finally { db.close(); }
+}
 // « TÉLÉCHARGER TOUT » DE LA PAGE EN LIGNE : une archive ZIP écrite EN FLUX,
 // sans compression (les octets rendus sont ceux des fichiers), taille connue
 // d'avance (le navigateur montre une vraie progression).
@@ -223,6 +439,12 @@ function sous(elements, chemin) {
 // répertoire central, l'archive se termine avec les autres et `A-LIRE-fichiers-manquants.txt`
 // qui les nomme. Seule une archive dont AUCUN fichier n'arrive échoue (raison du dernier).
 // Les ratés : `o.rate(manquants)` et `flux.manquants` ({i rang, nom, statut HTTP, raison}).
+// n°20 (Evan, archive figée à 83 % puis « Reconnexion » en boucle) : un refus NOMMÉ (`motif`,
+// refus.js) a sa conduite : quota du fichier ou du jour = aucun essai avant l'heure (le fichier
+// manque, avec son heure) ; limite par minute = attente puis nouvel essai ; anti-abus = le
+// calendrier 30 s, 2 min, 10 min (`o.paliers`), puis les fichiers restants ne sont PAS lus :
+// l'archive se termine et la page propose la suite à l'heure dite. `o.attente` annonce chaque
+// attente ; `o.livre(rang)` dit qu'un fichier est parti vers le navigateur (carnet livres.js).
 // OFFRE : zip64, zipTaille, zipFlux, ALIRE, pause, ditRate.
 
 const LIMITE = 0xffffffff;
@@ -294,7 +516,8 @@ const ditRate = (m) => (m.statut === 403 && m.raison === "reseau" ? "accès refu
 const dort = (ms) => new Promise((ok) => setTimeout(ok, ms));
 const zfaute = (raison, quoi) => Object.assign(new Error(quoi), { raison });
 const normalise = (x) => (typeof x === "string" ? { raison: x }
-  : { raison: (x && x.raison) || "reseau", statut: x && x.statut, apres: x && x.apres });
+  : { raison: (x && x.raison) || "reseau", statut: x && x.statut, apres: x && x.apres, motif: (x && x.motif) || "" });
+const ARRET_NET = new Set(["quota_fichier", "quota_jour"]);     // n°20 : aucun essai avant l'heure
 
 // L'attente avant l'essai k+1 : « Retry-After » s'il est dit (429, quota), sinon exponentielle.
 function pause(err, k, base = BASE, alea = Math.random) {
@@ -302,11 +525,11 @@ function pause(err, k, base = BASE, alea = Math.random) {
   return Math.min(PLAFOND, base * 2 ** (k - 1) + Math.floor(alea() * base));
 }
 
-function texteALire(manquants) {
+function texteALire(manquants, dit = ditRate) {
   const n = manquants.length;
   return `Fichiers manquants dans cette archive\n\n${n} fichier${n > 1 ? "s n'ont" : " n'a"} pas pu être ` +
     `téléchargé${n > 1 ? "s" : ""} :\n` + manquants.map((m) => `  • ${m.nom} (élément ${m.i}` +
-    `${m.statut ? ", HTTP " + m.statut : ""} : ${ditRate(m)})`).join("\n") +
+    `${m.statut ? ", HTTP " + m.statut : ""} : ${dit(m)})`).join("\n") +
     `\n\nRevenez sur la page du partage et touchez « Réessayer » : seuls ces fichiers repartent.\n`;
 }
 
@@ -318,7 +541,10 @@ function zipFlux(entrees, force = false, o = {}) {
   const z = zip64(entrees, force), PLEIN = 0xffffffff, version = z ? 45 : 20;
   const essais = o.essais || ESSAIS, base = o.base ?? BASE, alea = o.alea || Math.random;
   const attend = o.attend || dort, central = [], manquants = [];
-  let i = 0, pos = 0, fin = false;
+  const quand = o.quand || ((err, n) => Date.now() + pause(err, n, base, alea));
+  let i = 0, pos = 0, fin = false, suite = o.suite || 0, abandon = null, parti = -1;
+  const manque = (e, rang, err, j = 0) => manquants.push({ i: rang + 1, nom: e.nom, statut: err.statut || 0,
+    raison: err.raison, ...(err.motif ? { motif: err.motif, jusqua: j } : {}) });
   const arrete = () => fin === "arrete" || (o.signal && o.signal.aborted);
   const halte = () => zfaute("arrete", "arrêt demandé");
   // Une pause entre deux essais, abrégée par l'arrêt (rien ne reste en attente).
@@ -327,6 +553,8 @@ function zipFlux(entrees, force = false, o = {}) {
 
   // Une entrée : en-tête local posé au premier octet, données, descripteur, fiche centrale.
   async function un(sortie, e, rang) {
+    if (rang >= 0 && abandon) return manque(e, rang, abandon, abandon.jusqua);   // n°20 : partage bloqué
+    if (rang >= 0 && e.jusqua > Date.now()) return manque(e, rang, { raison: "bloque", statut: 403, motif: "quota_fichier" }, e.jusqua);
     const nom = nomOctets(e.nom), [heure, jour] = dos(e.date);
     let c = 0, n = 0, ici = -1, err = null;
     const pose = () => {
@@ -367,16 +595,33 @@ function zipFlux(entrees, force = false, o = {}) {
           [2, jour], [4, c], [4, z ? PLEIN : n], [4, z ? PLEIN : n], [2, nom.length], [2, z ? 28 : 0],
           [2, 0], [2, 0], [2, 0], [4, 0], [4, z ? PLEIN : ici], [nom.length, nom],
           ...(z ? [[2, 1], [2, 24], [8, n], [8, n], [8, ici]] : [])]));
+        suite = 0;
+        parti = rang;
         return;
       } catch (x) {
         if (lecteur) lecteur.cancel().catch(() => {});
         if (arrete()) throw halte();                   // un arrêt n'est jamais un raté à réessayer
         err = normalise(x);
-        if (err.raison === "introuvable" || k === essais) break;
+        if (ARRET_NET.has(err.motif)) return manque(e, rang, err, quand(err, 1));
+        if (err.raison === "introuvable") break;
+        if (err.motif === "anti_abus" || err.motif === "minute") {
+          const n = ++suite;
+          if (err.motif === "anti_abus" && n > (o.paliers ?? 3)) {       // la suite attendra l'heure
+            abandon = { ...err, jusqua: quand(err, n) };
+            return manque(e, rang, abandon, abandon.jusqua);
+          }
+          if (err.motif === "anti_abus") k--;                            // bornée par les paliers
+          else if (k === essais) break;
+          const j = quand(err, n);
+          if (o.attente) o.attente({ motif: err.motif, jusqua: j, i: rang + 1 });
+          await patiente(Math.max(0, j - Date.now()));
+          continue;
+        }
+        if (k === essais) break;
         await patiente(pause(err, k, base, alea));
       }
     }
-    manquants.push({ i: rang + 1, nom: e.nom, statut: err.statut || 0, raison: err.raison });
+    manque(e, rang, err, err.motif ? quand(err, suite || 1) : 0);
   }
 
   function termine(sortie) {
@@ -395,6 +640,8 @@ function zipFlux(entrees, force = false, o = {}) {
 
   const flux = new ReadableStream({
     async pull(sortie) {
+      if (parti >= 0 && o.livre) o.livre(parti);     // le navigateur a repris : le fichier est parti
+      parti = -1;
       if (fin) return;
       while (i < entrees.length) {                  // un raté n'écrit rien : le suivant tout de suite
         const avant = pos;
@@ -403,13 +650,17 @@ function zipFlux(entrees, force = false, o = {}) {
       }
       fin = true;
       if (o.rate) o.rate(manquants.slice());
-      if (manquants.length && manquants.length === entrees.length)
-        throw zfaute(manquants[manquants.length - 1].raison, "aucun fichier");
+      if (manquants.length && manquants.length === entrees.length) {
+        const m = manquants[manquants.length - 1];
+        throw Object.assign(zfaute(m.raison, "aucun fichier"), m.motif ? { motif: m.motif, jusqua: m.jusqua } : {});
+      }
       if (manquants.length) {
-        const octets = new TextEncoder().encode(texteALire(manquants));
+        const octets = new TextEncoder().encode(texteALire(manquants, o.dit));
         await un(sortie, { nom: ALIRE, taille: octets.length, date: Date.now() / 1000,
           flux: async () => new Blob([octets]).stream() }, -1);
       }
+      if (parti >= 0 && o.livre) o.livre(parti);
+      parti = -1;
       termine(sortie);
     },
     cancel() { fin = "arrete"; },
@@ -445,7 +696,14 @@ function zipFlux(entrees, force = false, o = {}) {
 // accusé (« arrete », que la page attend). VERROU : `clair` refuse toute lecture d'une
 // demande arrêtée, et un arrêt ne dit jamais « coupe » ni « erreur » (il n'est pas une
 // panne, rien ne repart). Un arrêt qui précède sa demande est retenu 2 min (`ARRETES`).
-// CONSOMME : dechiffreur, raison, apres, DELAI_REPONSE (noyau.js), zipFlux, zipTaille (zip.js).
+// n°20 (Evan : archive figée à 83 % quand le téléphone a gelé l'onglet) : l'archive est lue,
+// déchiffrée et assemblée ICI, la page ne fait qu'afficher ; chaque fichier parti vers le
+// navigateur est noté au carnet (livres.js, fiche `d.cle`) : une archive morte quand même se
+// reprend sans relire un fichier livré. Un refus est NOMMÉ (`motif`) et daté (refus.js `jusqua`) ;
+// une lecture refusée sans réponse lisible sonde notre page (`sonde`) avant de dire « réseau ».
+// « actifs » : la page demande quelles archives vivent encore (une fiche sans archive = morte).
+// CONSOMME : dechiffreur, raison, motif, sonde, apres, DELAI_REPONSE (noyau.js), jusqua, courte
+// (refus.js), livresDebut, livresLivre, livresFin (livres.js), zipFlux, zipTaille, ditRate (zip.js).
 
 const ATTENTE = new Map();
 const ATTENDUS = new Map();          // n°548 : un lien `dl/` cliqué AVANT que sa demande arrive
@@ -462,6 +720,8 @@ self.addEventListener("activate", (e) => e.waitUntil(self.clients.claim()));
 self.addEventListener("message", (e) => {
   const d = e.data;
   if (d && d.type === "purge") { ATTENTE.clear(); return; }      // garde-fou de la page (garde.js)
+  if (d && d.type === "actifs") return e.source && e.source.postMessage({ type: "actifs",
+    cles: [...EN_COURS.values()].map((x) => x.cle).filter(Boolean) });
   if (d && d.type === "arrete" && /^[a-z0-9]{24}$/.test(d.id)) return arrete(d.id, e.source);
   if (!d || d.type !== "prepare" || !/^[a-z0-9]{24}$/.test(d.id) || ARRETES.has(d.id)) return;
   const entree = Object.assign({}, d, { client: e.source && e.source.id, arret: new AbortController() });
@@ -480,7 +740,7 @@ function arrete(id, source) {
   const attend = ATTENDUS.get(id);
   if (attend) { ATTENDUS.delete(id); attend(null); }
   const d = EN_COURS.get(id);
-  if (d) { d.arret.abort(); EN_COURS.delete(id); if (d.sortie) try { d.sortie.error(new Error("arrêt")); } catch { /* déjà close */ } }
+  if (d) { d.arret.abort(); EN_COURS.delete(id); if (d.cle) livresFin(d.cle); if (d.sortie) try { d.sortie.error(new Error("arrêt")); } catch { /* déjà close */ } }
   if (source) source.postMessage({ id, type: "arrete" });
 }
 
@@ -494,15 +754,34 @@ function demande(id) {
   });
 }
 
+// n°662 l.26 : la page passe TOUJOURS par le réseau (jamais une copie gardée par le navigateur,
+// cause de « copie hors ligne » et des listes anciennes), un second essai, puis, sans réseau, une
+// page à nous qui le dit et offre « Réessayer ».
+const HORS = "<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width'><title>Hors connexion</title>"
+  + "<body style='margin:0;min-height:100vh;display:grid;place-items:center;background:#0b0d12;color:#e8eaf0;font:16px Manrope,system-ui,sans-serif'>"
+  + "<div style='text-align:center;padding:24px'><p class=dos-hors>Hors connexion, la liste peut être ancienne.</p>"
+  + "<button onclick='location.reload()' style='font:inherit;padding:10px 22px;border-radius:999px;border:0'>Réessayer</button></div>";
+const reseau = (u) => fetch(u, { cache: "no-store", credentials: "same-origin" });
+// UNE route des flux (téléchargement, visionneuse) pour les deux écouteurs. Un lien /dl/ suivi par
+// le navigateur est une NAVIGATION : donnée au réseau, elle rendait un 404 et aucun fichier
+// (cas_apercu_au_navigateur rouge, 09/12/2026). Ordre : l'écouteur des flux d'abord.
+const FLUX = /\/(dl|voir)\/([a-z0-9]{24})$/;
 self.addEventListener("fetch", (e) => {
   const u = new URL(e.request.url);
-  const m = /\/(dl|voir)\/([a-z0-9]{24})$/.exec(u.pathname);
+  const m = FLUX.exec(u.pathname);
   if (u.origin !== self.location.origin || !m) return;
   e.respondWith(demande(m[2]).then((d) => {
     if (!d) return new Response(null, { status: 204 });
     if (m[1] === "dl") { ATTENTE.delete(m[2]); dit(d, { type: "recu" }); return sert(d, false); }
     return d.voir ? sert(d, true) : new Response(null, { status: 204 });
   }));
+});
+self.addEventListener("fetch", (e) => {
+  if (e.request.mode !== "navigate" || new URL(e.request.url).origin !== self.location.origin) return;
+  if (FLUX.test(new URL(e.request.url).pathname)) return;        // VERROU : un flux n'est jamais une page
+  const u = e.request.url;
+  e.respondWith(reseau(u).catch(() => reseau(u)).catch(() =>
+    new Response(HORS, { status: 503, headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" } })));
 });
 
 async function dit(d, message) {
@@ -521,11 +800,15 @@ async function clair(el, d) {
   d.arret.signal.addEventListener("abort", () => arret.abort(), { once: true });
   let t = setTimeout(() => arret.abort(), DELAI_REPONSE), r;
   try { r = await fetch(el.url, { credentials: "omit", cache: "no-store", signal: arret.signal }); }
-  catch { throw { raison: "reseau" }; }
-  finally { clearTimeout(t); }
+  catch {
+    clearTimeout(t);                          // n°20 : notre page répond = blocage, pas réseau
+    if (!arret.signal.aborted && await sonde()) throw { raison: "bloque_google", motif: "anti_abus" };
+    throw { raison: "reseau" };
+  }
+  clearTimeout(t);
   if (!r.ok) {
-    const type = r.headers.get("Content-Type") || "";
-    throw { raison: raison(r.status, await r.text().catch(() => ""), type), statut: r.status, apres: apres(r) };
+    const type = r.headers.get("Content-Type") || "", corps = await r.text().catch(() => "");
+    throw { raison: raison(r.status, corps, type), motif: motif(r.status, corps, type), statut: r.status, apres: apres(r) };
   }
   const veille = new TransformStream({       // un flux muet MUET ms est coupé, puis réessayé
     start() { t = setTimeout(() => arret.abort(), MUET); },
@@ -544,7 +827,10 @@ function compte(d, flux, total) {
       const t = Date.now();
       if (t - dernier > 250) { dernier = t; dit(d, { type: "avance", octets: n, total }); }
     },
-    flush() { dit(d, { type: "fini", octets: n, total, manquants: d.manquants || [] }); },
+    flush() {
+      if (d.cle) livresFin(d.cle);           // n°20 : archive menée au bout, plus rien à reprendre
+      dit(d, { type: "fini", octets: n, total, manquants: d.manquants || [] });
+    },
   }));
 }
 
@@ -559,17 +845,24 @@ async function sert(d, voir) {
   let flux, taille;
   try {
     if (d.zip) {
-      const entrees = d.elements.map((el) => ({ nom: el.nom, taille: el.t, date: el.d,
+      const entrees = d.elements.map((el) => ({ nom: el.nom, taille: el.t, date: el.d, jusqua: el.jusqua || 0,
         flux: () => clair(el, d) }));
-      flux = zipFlux(entrees, false, { signal: d.arret.signal, rate: (m) => { d.manquants = m.map(({ i, statut, raison: q }) =>
-        ({ i, statut, raison: q })); } });
+      if (d.cle) await livresDebut(d.cle, d.nom, d.elements.map((el) => el.f), d.id);
+      flux = zipFlux(entrees, false, { signal: d.arret.signal, suite: d.suite || 0,
+        quand: (err, k) => jusqua(err.motif, Date.now(), k, err.apres),
+        attente: (a) => dit(d, { type: "attente", ...a }), dit: (m) => courte(m) || ditRate(m),
+        livre: (rang) => d.cle && d.elements[rang] && livresLivre(d.cle, d.elements[rang].f),
+        rate: (m) => { d.manquants = m.map(({ i, statut, raison: q, motif: mo, jusqua: j }) =>
+          ({ i, statut, raison: q, ...(mo ? { motif: mo, jusqua: j } : {}) })); } });
       taille = zipTaille(entrees);
     } else {
+      const q = d.elements[0].jusqua || 0;   // n°20 : quota connu du fichier, aucun essai avant l'heure
+      if (q > Date.now()) throw { raison: "bloque", statut: 403, motif: "quota_fichier", jusqua: q };
       flux = await clair(d.elements[0], d);
       taille = d.elements[0].t;
     }
   } catch (err) {
-    dit(d, { type: "erreur", raison: (err && err.raison) || "reseau" });
+    dit(d, erreur(err));
     return new Response(null, { status: 204 });
   }
   if (d.arret.signal.aborted) return new Response(null, { status: 204 });
@@ -581,6 +874,10 @@ async function sert(d, voir) {
   if (!d.zip) tetes["Content-Length"] = String(taille);      // n°15 : jamais pour une archive
   return new Response(compte(d, surveille(d, flux), taille), { headers: tetes });
 }
+
+// L'échec dit à la page : raison, et pour un refus nommé son motif et son heure (n°20).
+const erreur = (err) => Object.assign({ type: "erreur", raison: (err && err.raison) || "reseau" },
+  err && err.motif ? { motif: err.motif, jusqua: err.jusqua || jusqua(err.motif, Date.now(), 1, err.apres) } : {});
 
 // Une coupure EN COURS (réseau, blocage, morceau abîmé) : la page le dit avec
 // « Réessayer », le navigateur voit un téléchargement échoué, jamais un faux fichier.
@@ -596,7 +893,7 @@ function surveille(d, flux) {
         if (done) EN_COURS.delete(d.id);
       } catch (err) {
         EN_COURS.delete(d.id);
-        dit(d, { type: "erreur", raison: (err && err.raison) || "reseau" });   // muet après un arrêt
+        dit(d, erreur(err));                                                  // muet après un arrêt
         try { s.error(err); } catch { /* déjà en échec (arrêt) */ }
       }
     },

@@ -62,10 +62,11 @@ const fleche = (attr, nom) => `<button class="dl" type="button" ${attr} aria-lab
 
 // L'en-tête de la maquette 3 : marque (et sa pilule), titre, phrase.
 export function tete(titre, sous, bouton = "") {
-  return `<div class="t-tete">${G.marque}${bouton}</div><h1>${esc(titre)}</h1><p class="t-sous">${esc(sous)}</p>`;
+  return `<div class="t-tete">${G.marque}${bouton}</div><h1>${esc(titre)}</h1><p class="t-sous">${esc(sous)}${G.voie || ""}</p>`;   // n°662 l.23 : pastille de voie
 }
 
-const sousTitre = (expire, total) => joint(["Disponible " + restant(expire),
+// n°662 l.23 : la taille du partage (index) sur la ligne « Disponible », nulle part ailleurs.
+const sousTitre = (expire, total, octets = 0) => joint(["Disponible " + restant(expire), octets ? lisible(octets) : "",
   total ? `jusqu'à ${pluriel(total, "téléchargement")}` : ""]);
 
 // Le bouton principal : « Tout télécharger » à la racine, « Télécharger ce dossier » dedans.
@@ -110,8 +111,7 @@ export function liste(index, dossier, lignes, octets) {
   const n = lignes.length;
   const bouton = dossier ? pilule(dossier, "Télécharger ce dossier") : pilule("", "Tout télécharger");
   return `<form autocomplete="off">${tete(`${pluriel(n, "élément")} à télécharger`,
-    sousTitre(index.expire, index.total),
-    (octets ? `<span class="poids">${esc(lisible(octets))}</span>` : "") + bouton)}${fil(index.nom, dossier)}` +
+    sousTitre(index.expire, index.total, (index.elements || []).reduce((s, el) => s + (el.t || 0), 0)), bouton)}${fil(index.nom, dossier)}` +
     `<div class="grille"><ul class="cartes">${lignes.join("")}</ul></div></form>`;
 }
 
@@ -133,7 +133,7 @@ export function pave(n, refuse) {
   let h = G.pave[String(n)];
   if (!h) return null;
   if (refuse) h = h.replace("data-pave", "data-pave data-non") + G.refus_code;
-  return fond("Fichiers partagés", feuille(h));
+  return G.tete_pave + G.decor + feuille(h);   // l.10 : même en-tête que la tête de page (PRE_PAVE)
 }
 
 // n°17 : LA phrase d'attente, choisie par la voie et la raison (une seule fonction).

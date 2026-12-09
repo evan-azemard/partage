@@ -155,7 +155,7 @@ export function reconnecte({ essai, montre, abandon, pas = 4000, plafond = 60000
     if (e.n > 1) montre(e.n, { ...e });     // le 1er essai n'a encore rien raté : rien à annoncer
     let ok = false, borne = null;
     try {
-      ok = await Promise.race([essai(e.n), new Promise((_, non) => { borne = h.plus(() => {
+      ok = await Promise.race([(globalThis.montreAttente || ((x) => x))(essai(e.n), "Reconnexion…"), new Promise((_, non) => { borne = h.plus(() => {
         note("essai " + e.n + " : pas de réponse en " + limite / 1000 + " s"); non("reseau"); }, limite); })]);
       if (!ok) e.raison = e.voie === "pc" ? null : e.raison || "reseau";
     } catch (x) {

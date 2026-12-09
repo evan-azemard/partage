@@ -29,20 +29,36 @@ const CROIX = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M1
 const ATTEND = `<div class="attend" role="status"><i class="comete"></i><span></span><small></small></div>`;
 let clavier = null, gen = 0, abandon = null;
 
-function scene(genre, src, nom, mini) {
-  const t = V.esc(nom);
-  if (genre === "image") return `<img class="vue" src="${src}" alt="${t}">`;
+// n°662 l.27 (Evan : « retour » depuis une image redemandait le code) : la visionneuse est UNE
+// entrée d'historique (`pushState` à l'ouverture, `replaceState` d'une image à l'autre) ; le
+// retour du téléphone la FERME (`popstate`) et la liste revient à la même hauteur.
+let ferme = null, haut = 0;
+function entre(ctx, y) {
+  if (!ferme) haut = y;
+  try { history[ferme ? "replaceState" : "pushState"]({ dosVoir: 1 }, ""); } catch { /* */ }
+  ferme = () => { sortVoir(); ctx.retour(); requestAnimationFrame(() => { if (window.DOSH) window.DOSH.g = 1; scrollTo(0, haut); }); };
+}
+function sort() {                   // UN chemin : l'entrée s'en va, `popstate` ferme (rien ne s'ouvre entre les deux)
+  if (history.state && history.state.dosVoir) history.back();
+  else if (ferme) ferme();
+}
+addEventListener("popstate", () => { if (ferme && !(history.state && history.state.dosVoir)) ferme(); });
+
+function scene(genre, src, nom, mini, n) {
+  const t = V.esc(nom), m = mini ? ` data-mini="${V.esc(mini)}"` : "";   // n°662 l.24 : halo, n du geste ↑
+  if (genre === "image") return `<img class="vue" src="${src}" alt="${t}" data-n="${n}"${m}>`;
   if (genre === "pdf") return `<iframe src="${src}" title="${t}"></iframe>` +
     `<a class="retour" href="${src}" target="_blank" rel="noopener">Ouvrir dans un onglet</a>`;
   if (genre === "texte") return `<pre class="texte" tabindex="0"></pre>`;
-  if (genre === "video") return `<video controls preload="metadata" playsinline src="${src}">` +
+  if (genre === "video") return `<video controls preload="metadata" playsinline src="${src}"${m}>` +
     `Ce navigateur ne lit pas cette vidéo.</video>`;
   return (mini ? `<img class="pochette" src="${V.esc(mini)}" alt="">` : "") +
     `<audio controls preload="metadata" src="${src}"></audio>`;
 }
 
-function bout(classe, voisin, texte) {
-  return voisin ? `<a class="fleche ${classe}" href="" data-v="${voisin.n}">${texte}</a>`
+function bout(classe, voisin, texte, mini) {
+  const m = voisin && mini ? ` data-mini="${V.esc(mini)}"` : "";   // n°662 l.24 : la carte voisine
+  return voisin ? `<a class="fleche ${classe}" href="" data-v="${voisin.n}"${m}>${texte}</a>`
     : `<span class="fleche ${classe}" aria-disabled="true">${texte}</span>`;
 }
 
@@ -54,7 +70,7 @@ function cadre(ctx) {
   ctx.corps.innerHTML = `<a class="croix" href="" aria-label="Fermer">${CROIX}</a>` +
     `<div class="voir-haut"><div class="titre"><h1></h1><p></p></div><span class="rang"></span></div>` +
     `<div class="scene">${ATTEND}</div><div class="bas"></div>`;
-  ctx.corps.querySelector("a.croix").addEventListener("click", (e) => { e.preventDefault(); sortVoir(); ctx.retour(); });
+  ctx.corps.querySelector("a.croix").addEventListener("click", (e) => { e.preventDefault(); sort(); });
   return true;
 }
 
@@ -71,15 +87,17 @@ export function voir(ctx, el, sens = 0) {
   const meta = [el.y, N.lisible(el.t), V.date(el.d)].filter(Boolean).join(" · ");
   const sw = navigator.serviceWorker && navigator.serviceWorker.controller;
   const id = ident(), src = "voir/" + id;
+  const y = scrollY;                 // l.27 : lu AVANT le cadre (la page raccourcie ramène à 0)
   cadre(ctx);
+  entre(ctx, y);
   const q = (s) => ctx.corps.querySelector(s);
   q(".voir-haut h1").textContent = nom;
   q(".voir-haut p").textContent = meta;
   q(".rang").textContent = liste.length > 1 ? `${rang + 1} / ${liste.length}` : "";
   const bas = q(".bas");
-  bas.innerHTML = (liste.length > 1 ? bout("prec", prec, `‹ <span class="mot">Précédent</span>`) : "") +
+  bas.innerHTML = (liste.length > 1 ? bout("prec", prec, `‹ <span class="mot">Précédent</span>`, prec && ctx.minis.get(prec.n)) : "") +
     `<form autocomplete="off"><button type="button" data-n="${el.n}">Télécharger</button></form>` +
-    (liste.length > 1 ? bout("suiv", suiv, `<span class="mot">Suivant</span> ›`) : "");
+    (liste.length > 1 ? bout("suiv", suiv, `<span class="mot">Suivant</span> ›`, suiv && ctx.minis.get(suiv.n)) : "");
   const va = (v, d) => voir(ctx, v, d);
   bas.querySelectorAll("a.fleche[data-v]").forEach((a) => a.addEventListener("click", (e) => {
     e.preventDefault();
@@ -92,14 +110,14 @@ export function voir(ctx, el, sens = 0) {
     if (e.altKey || e.ctrlKey || e.metaKey) return;
     if (e.key === "ArrowLeft" && prec) va(prec, -1);
     else if (e.key === "ArrowRight" && suiv) va(suiv, 1);
-    else if (e.key === "Escape") { sortVoir(); ctx.retour(); }
+    else if (e.key === "Escape") sort();
   };
   document.addEventListener("keydown", clavier);
   const sc = q(".scene"), att = sc.querySelector(".attend");
   sc.querySelectorAll(".refus, .vient").forEach((r) => r.remove());   // refus et demandes annulées
   // L'ancien média reste visible pendant qu'arrive le nouveau ; sans lui, la comète.
   att.hidden = !!sc.querySelector("[data-m]:not(.vient)");
-  const o = { g, genre, nom, sw, id, src, sc, att, sens, signal: abandon.signal };
+  const o = { g, genre, nom, sw, id, src, sc, att, sens, num: el.n, signal: abandon.signal };
   o.suivi = attente(o, el.t);
   charge(ctx, el, o);
 }
@@ -123,6 +141,7 @@ function ote() {
 
 export function sortVoir() {
   ote();
+  ferme = null;
   gen++;
   if (abandon) abandon.abort();
   document.body.classList.remove("voir");
@@ -195,7 +214,7 @@ const texte = (o, t) => {
 function pose(o, src, mini) {
   if (o.pose) return o.pose;
   const t = document.createElement("template");
-  t.innerHTML = scene(o.genre, src, o.nom, mini);
+  t.innerHTML = scene(o.genre, src, o.nom, mini, o.num);
   const els = [...t.content.children];
   els.forEach((x) => { x.dataset.m = String(o.g); x.classList.add("vient"); });
   o.sc.prepend(...els);
